@@ -1,3 +1,11 @@
 name = "google-link-reporter"
 main = "src/index.js"
 compatibility_date = "2026-11-20"
+
+[[durable_objects.bindings]]
+name = "TELEGRAM_UPDATES"
+class_name = "TelegramUpdate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TelegramUpdate"]

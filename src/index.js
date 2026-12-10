@@ -60,14 +60,14 @@ function validateUrl(url) {
     throw new Error("Format URL tidak diizinkan.");
   }
 
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
 
   if (
-    host === "localhost" ||
+    !host.includes(".") ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
-    host === "metadata.google.internal" ||
+    host.endsWith(".test") ||
     host.startsWith("[")
   ) {
     throw new Error("Alamat lokal atau privat tidak diizinkan.");
@@ -88,6 +88,10 @@ function validateUrl(url) {
       ip[0] === 10 ||
       ip[0] === 127 ||
       ip[0] >= 224 ||
+      (ip[0] === 198 && [18, 19].includes(ip[1])) ||
+      (ip[0] === 192 && ip[1] === 0) ||
+      (ip[0] === 198 && ip[1] === 51 && ip[2] === 100) ||
+      (ip[0] === 203 && ip[1] === 0 && ip[2] === 113) ||
       (ip[0] === 100 && ip[1] >= 64 && ip[1] <= 127) ||
       (ip[0] === 169 && ip[1] === 254) ||
       (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31) ||
@@ -100,10 +104,10 @@ function validateUrl(url) {
   return url;
 }
 
-async function inspectWebsite(link) {
+async function inspectWebsite(link, signal) {
   let current = validateUrl(new URL(link));
 
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     const response = await fetch(current.toString(), {
       method: "GET",
       redirect: "manual",
@@ -111,12 +115,13 @@ async function inspectWebsite(link) {
         "User-Agent": "GoogleLinkReporter/1.0",
         "Accept": "text/html"
       },
-      signal: AbortSignal.timeout(8000)
+      signal
     });
 
     // Ikuti redirect, tetapi periksa alamat tujuan terlebih dahulu.
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
+      await response.body?.cancel();
 
       if (!location) {
         throw new Error("Redirect tidak memiliki alamat tujuan.");
@@ -189,7 +194,7 @@ async function inspectWebsite(link) {
   throw new Error("Terlalu banyak redirect.");
 }
 
-async function checkGoogle(link, key) {
+async function checkGoogle(link, key, signal) {
   const endpoint = new URL(
     "https://safebrowsing.googleapis.com/v4/threatMatches:find"
   );
@@ -217,190 +222,273 @@ async function checkGoogle(link, key) {
         threatEntries: [{ url: link }]
       }
     }),
-    signal: AbortSignal.timeout(10000)
+    signal
   });
 
-  const raw = await response.text();
-  let data;
-
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new Error("Respons Google tidak valid.");
-  }
-
   if (!response.ok) {
-    throw new Error(
-      "Google HTTP " + response.status + ": " +
-      (data.error?.message || "Permintaan gagal")
-    );
+    await response.body?.cancel();
+    throw new Error("Google Safe Browsing HTTP " + response.status);
   }
 
-  return data.matches || [];
+  const data = await response.json();
+  const threatTypes = ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE"];
+  if (!data || typeof data !== "object" || Array.isArray(data) ||
+      (data.matches !== undefined && (!Array.isArray(data.matches) ||
+        data.matches.some(match => !threatTypes.includes(match?.threatType)))) ||
+      (data.matches === undefined && Object.keys(data).length !== 0)) {
+    throw new Error("Respons Google Safe Browsing tidak valid");
+  }
+
+  return data.matches ?? [];
+}
+
+async function telegram(env, chatId, text) {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    console.error("Binding token Telegram belum tersedia");
+    return false;
+  }
+  try {
+    const response = await fetch(
+      "https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          link_preview_options: { is_disabled: true }
+        }),
+        signal: AbortSignal.timeout(5000)
+      }
+    );
+    const result = await response.json();
+    if (!response.ok || result.ok !== true) {
+      console.error("Telegram menolak pengiriman", response.status);
+      return false;
+    }
+    return true;
+  } catch {
+    // A timed-out send may already have reached Telegram.
+    console.error("Status pengiriman Telegram tidak dapat dikonfirmasi");
+    return false;
+  }
+}
+
+export class TelegramUpdate {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch() {
+    return this.storage.transaction(async txn => {
+      if (await txn.get("claimed")) return new Response(null, { status: 409 });
+      await txn.put("claimed", true);
+      await txn.setAlarm(Date.now() + 25 * 60 * 60 * 1000);
+      return new Response(null, { status: 201 });
+    });
+  }
+
+  async alarm() {
+    await this.storage.deleteAll();
+  }
 }
 
 export default {
-  async fetch(request, env) {
-    if (request.method !== "POST") {
-      return new Response("Google Link Reporter Aktif!");
+  async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    if (path !== "/") return new Response("Not Found", { status: 404 });
+    if (request.method === "GET") return new Response("Google Link Reporter Aktif!");
+    if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+
+    const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
+    const expected = env.TELEGRAM_WEBHOOK_SECRET;
+    if (!expected || !provided || !/^[A-Za-z0-9_-]{1,256}$/.test(provided) ||
+        provided.length !== expected.length ||
+        !crypto.subtle.timingSafeEqual(new TextEncoder().encode(provided), new TextEncoder().encode(expected))) {
+      return new Response("Forbidden", { status: 403 });
+    }
+
+    let update;
+    try {
+      update = await request.json();
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
+
+    const message = update?.message;
+    if (
+      message?.chat?.type !== "private" ||
+      !Number.isSafeInteger(message.chat.id) ||
+      !Number.isSafeInteger(update.update_id) ||
+      typeof message.text !== "string"
+    ) {
+      return new Response("OK");
     }
 
     try {
-      const update = await request.json();
-      const message = update.message;
-
-      if (
-        !message ||
-        message.chat.type !== "private" ||
-        !message.text
-      ) {
-        return new Response("OK");
-      }
-
-      const found =
-        message.text.match(/https?:\/\/[^\s<>"']+/gi) || [];
-
-      const urls = [
-        ...new Set(
-          found.map(url => url.replace(/[),.!?;:]+$/g, ""))
-        )
-      ].slice(0, 10);
-
-      if (!urls.length) return new Response("OK");
-
-      if (
-        !env.GOOGLE_SAFE_BROWSING_KEY ||
-        !env.TELEGRAM_BOT_TOKEN ||
-        !env.TELEGRAM_CHAT_ID
-      ) {
-        throw new Error("Secret belum lengkap.");
-      }
-
-      const sender = message.from.username
-        ? "@" + message.from.username
-        : message.from.first_name || "Pengguna";
-
-      const results = [];
-
-      for (const link of urls) {
-        const details = ["LINK: " + link];
-
-        // Google Safe Browsing
-        try {
-          const matches = await checkGoogle(
-            link,
-            env.GOOGLE_SAFE_BROWSING_KEY
-          );
-
-          if (matches.length > 0) {
-            const types = [
-              ...new Set(matches.map(item => item.threatType))
-            ];
-
-            details.push(
-              "GOOGLE SAFE BROWSING: BERBAHAYA",
-              "Jenis ancaman: " + types.join(", ")
-            );
-          } else {
-            details.push(
-              "GOOGLE SAFE BROWSING: Tidak ditemukan dalam daftar ancaman"
-            );
-          }
-        } catch (error) {
-          details.push(
-            "GOOGLE SAFE BROWSING: GAGAL DIPERIKSA",
-            "Keterangan: " + error.message
-          );
-        }
-
-        // Pemeriksaan status domain dan halaman
-        try {
-          const page = await inspectWebsite(link);
-
-          details.push(
-            "STATUS DOMAIN: " + page.statusLabel,
-            "HTTP STATUS: " + page.httpStatus,
-            "DOMAIN AKHIR: " + page.domain
-          );
-
-          if (page.statusLabel === "HALAMAN ERROR") {
-            details.push(
-              "Keterangan: Domain merespons, tetapi halaman memberikan error."
-            );
-          }
-
-          // Deteksi indikasi judi online
-          if (page.isHtml) {
-            const judi = inspectJudi(
-              page.domain,
-              page.content
-            );
-
-            if (judi.detected) {
-              details.push(
-                "KLASIFIKASI: DUGAAN JUDI ONLINE",
-                "Indikator: " +
-                [...judi.strong, ...judi.supporting].join(", ")
-              );
-            } else {
-              details.push(
-                "KLASIFIKASI: Tidak ditemukan indikasi kuat judi online"
-              );
-            }
-
-            details.push(
-              "PEMERIKSAAN WEBSITE: Berhasil membaca halaman"
-            );
-          } else {
-            details.push(
-              "PEMERIKSAAN WEBSITE: Halaman bukan HTML",
-              "KLASIFIKASI JUDI: Belum dapat dipastikan"
-            );
-          }
-        } catch (error) {
-          details.push(
-            "STATUS DOMAIN: TIDAK DAPAT DIAKSES",
-            "PEMERIKSAAN WEBSITE: GAGAL",
-            "Keterangan: " + error.message,
-            "KLASIFIKASI JUDI: Belum dapat dipastikan"
-          );
-        }
-
-        results.push(details.join("\n"));
-      }
-
-      const report =
-        "GOOGLE LINK REPORTER\n\n" +
-        "Pengirim: " + sender + "\n" +
-        "Jumlah link: " + urls.length + "\n\n" +
-        results.join("\n\n--------------------\n\n");
-
-      const telegramResponse = await fetch(
-        "https://api.telegram.org/bot" +
-        env.TELEGRAM_BOT_TOKEN +
-        "/sendMessage",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            chat_id: env.TELEGRAM_CHAT_ID,
-            text: report.slice(0, 4000)
-          })
-        }
-      );
-
-      if (!telegramResponse.ok) {
-        throw new Error("Telegram gagal mengirim laporan.");
-      }
-
-      return new Response("OK");
-    } catch (error) {
-      return new Response(
-        "Worker error: " + error.message,
-        { status: 500 }
-      );
+      const key = env.TELEGRAM_UPDATES.idFromName(String(update.update_id));
+      const claim = await env.TELEGRAM_UPDATES.get(key).fetch("https://updates/claim");
+      if (claim.status === 409) return new Response("OK");
+      if (claim.status !== 201) throw new Error("Claim failed");
+    } catch {
+      console.error("Penyimpanan ID update Telegram gagal");
+      return new Response("Try Again", { status: 503 });
     }
+
+    ctx.waitUntil(handleMessage(message, env).catch(() => {
+      console.error("Pemrosesan pesan Telegram gagal");
+    }));
+    return new Response("OK");
   }
 };
+
+async function handleMessage(message, env) {
+  const reply = text => telegram(env, message.chat.id, text);
+  const text = message.text.trim();
+  if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
+    await reply("GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan");
+    return;
+  }
+  if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
+    await reply("Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar.");
+    return;
+  }
+  if (text.startsWith("/")) {
+    await reply("Perintah tidak tersedia. Gunakan /help.");
+    return;
+  }
+
+  const found = text.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
+  const urls = new Set();
+  let invalid = false;
+  for (const value of found) {
+    try {
+      const url = validateUrl(new URL(value.replace(/[),.!?;:]+$/g, "")));
+      url.hash = "";
+      urls.add(url.href);
+    } catch {
+      invalid = true;
+    }
+  }
+
+  if (!urls.size) {
+    await reply("URL tidak valid. Kirim alamat publik dengan format https://example.com");
+    return;
+  }
+
+  if (!env.TELEGRAM_CHAT_ID || !env.GOOGLE_SAFE_BROWSING_KEY) {
+    console.error("Konfigurasi pemeriksaan URL belum lengkap");
+    await reply("Pemeriksaan gagal karena konfigurasi layanan belum lengkap.");
+    return;
+  }
+
+  const links = [...urls].slice(0, 10);
+  const deadline = AbortSignal.timeout(18000);
+  let failed = false;
+  const results = [];
+  for (const link of links) {
+    const details = ["LINK: " + link];
+
+    // Google Safe Browsing
+    try {
+      const matches = await checkGoogle(
+        link,
+        env.GOOGLE_SAFE_BROWSING_KEY,
+        deadline
+      );
+
+      if (matches.length > 0) {
+        const types = [
+          ...new Set(matches.map(item => item.threatType))
+        ];
+
+        details.push(
+          "GOOGLE SAFE BROWSING: BERBAHAYA",
+          "Jenis ancaman: " + types.join(", ")
+        );
+      } else {
+        details.push(
+          "GOOGLE SAFE BROWSING: Tidak ditemukan dalam daftar ancaman"
+        );
+      }
+    } catch {
+      failed = true;
+      details.push(
+        "GOOGLE SAFE BROWSING: GAGAL DIPERIKSA",
+        "Keterangan: Layanan tidak dapat menyelesaikan pemeriksaan."
+      );
+    }
+
+    // Pemeriksaan status domain dan halaman
+    try {
+      const page = await inspectWebsite(link, deadline);
+
+      details.push(
+        "STATUS DOMAIN: " + page.statusLabel,
+        "HTTP STATUS: " + page.httpStatus,
+        "DOMAIN AKHIR: " + page.domain
+      );
+
+      if (page.statusLabel === "HALAMAN ERROR") {
+        details.push(
+          "Keterangan: Domain merespons, tetapi halaman memberikan error."
+        );
+      }
+
+      // Deteksi indikasi judi online
+      if (page.isHtml) {
+        const judi = inspectJudi(
+          page.domain,
+          page.content
+        );
+
+        if (judi.detected) {
+          details.push(
+            "KLASIFIKASI: DUGAAN JUDI ONLINE",
+            "Indikator: " +
+            [...judi.strong, ...judi.supporting].join(", ")
+          );
+        } else {
+          details.push(
+            "KLASIFIKASI: Tidak ditemukan indikasi kuat judi online"
+          );
+        }
+
+        details.push(
+          "PEMERIKSAAN WEBSITE: Berhasil membaca halaman"
+        );
+      } else {
+        details.push(
+          "PEMERIKSAAN WEBSITE: Halaman bukan HTML",
+          "KLASIFIKASI JUDI: Belum dapat dipastikan"
+        );
+      }
+    } catch {
+      failed = true;
+      details.push(
+        "STATUS DOMAIN: TIDAK DAPAT DIAKSES",
+        "PEMERIKSAAN WEBSITE: GAGAL",
+        "Keterangan: Layanan tidak dapat menyelesaikan pemeriksaan.",
+        "KLASIFIKASI JUDI: Belum dapat dipastikan"
+      );
+    }
+
+    results.push(details.join("\n"));
+  }
+
+  const sender = message.from?.username ? "@" + message.from.username : message.from?.first_name || "Pengguna";
+  const report =
+    "GOOGLE LINK REPORTER\n\n" +
+    "Pengirim: " + sender + "\n" +
+    "Jumlah link: " + links.length + "\n\n" +
+    results.join("\n\n--------------------\n\n");
+
+  const delivered = await telegram(env, env.TELEGRAM_CHAT_ID, report.slice(0, 4000));
+  const notes = [];
+  if (!delivered) notes.push("Pengiriman hasil ke grup tidak dapat dikonfirmasi.");
+  else notes.push("Hasil pemeriksaan dikirim ke grup.");
+  if (failed) notes.push("Sebagian pemeriksaan gagal. Lihat status di laporan.");
+  if (invalid) notes.push("URL yang tidak valid dilewati.");
+  if (urls.size > links.length) notes.push("Maksimal 10 URL diperiksa per pesan.");
+  await reply(notes.join("\n"));
+}
