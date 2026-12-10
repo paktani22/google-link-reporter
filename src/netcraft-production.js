@@ -1,17 +1,63 @@
 const base = "https://report.netcraft.com/api/v3";
 const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
+const maxUrls = 1000;
 const states = { processing: "Sedang diperiksa", "no threats": "Tidak ditemukan ancaman",
   unavailable: "URL tidak dapat diakses", malicious: "Terdeteksi berbahaya",
   rejected: "Ditolak Netcraft", suspicious: "Mencurigakan" };
 const takedowns = { "not injected": "Belum diteruskan", "not started": "Belum dimulai",
   "in progress": "Sedang berlangsung", resolved: "Selesai menurut Netcraft" };
 
-export const productionHelp = "Production admin: /prod_report <URL>, /prod_reason <alasan>, /prod_confirm <kode>, /prod_cancel, /prod_status.";
+export const productionHelp = "Production admin: /prod_report <URL> (satu URL per baris), /prod_reason <alasan>, /prod_confirm <kode>, /prod_cancel, /prod_status. Draf multi-URL dapat ditinjau, pengiriman saat ini dibatasi satu URL.";
 
 export function productionCommand(text) {
   const match = productionCommands.exec(text);
   return match && { command: match[1].toLowerCase(), argument: match[2]?.trim() ?? "" };
+}
+
+export function productionCallback(data) {
+  if (data === "netcraft:prod_status") return "/prod_status";
+  const match = /^netcraft:prod_confirm:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(data);
+  return match ? "/prod_confirm " + match[1] : null;
+}
+
+function parseUrls(argument) {
+  const urls = new Set();
+  for (const [index, line] of argument.split(/\r?\n/).entries()) {
+    const entry = line.trim();
+    if (!entry) continue;
+    try {
+      if (entry.length > 1200 || /\s/.test(entry) || !/^https?:\/\//i.test(entry)) throw new Error();
+      const url = productionUrl(new URL(entry));
+      if (url.length > 1200) throw new Error();
+      urls.add(url);
+    } catch {
+      throw new Error("URL Production tidak valid pada baris " + (index + 1) + ". Gunakan satu URL HTTP atau HTTPS publik per baris.");
+    }
+    if (urls.size > maxUrls) throw new Error("Draf melebihi batas 1.000 URL unik.");
+  }
+  if (!urls.size) throw new Error("Masukkan minimal satu URL publik.");
+  return [...urls];
+}
+
+function preview(urls, reason, code) {
+  const messages = [];
+  let page = "Draf Netcraft PRODUCTION · " + urls.length + " URL unik";
+  for (const [index, url] of urls.entries()) {
+    const row = "\n" + (index + 1) + ". " + url;
+    if (page.length + row.length > 3900) {
+      messages.push(page);
+      page = "Draf Netcraft PRODUCTION · lanjutan";
+    }
+    page += row;
+  }
+  messages.push(page);
+  return { messages, text: "Alasan untuk daftar URL:\n" + reason + (urls.length === 1
+    ? "\n\nSetelah persetujuan eksternal, gunakan tombol atau /prod_confirm " + code
+    : "\n\nPengiriman lebih dari satu URL masih terkunci."),
+    ...(urls.length === 1 && { markup: { inline_keyboard: [[{
+      text: "Konfirmasi Production", callback_data: "netcraft:prod_confirm:" + code
+    }]] } }) };
 }
 
 export function productionUrl(url) {
@@ -79,7 +125,8 @@ async function readReport(report) {
   if (report.state !== "received") {
     const label = report.state === "rejected" ? "Permintaan ditolak. " + failure(report.http) :
       "Penerimaan belum terkonfirmasi. " + (report.http === undefined ? "" : failure(report.http));
-    return { text: heading + "\n" + label + "\nPengiriman ulang dikunci." };
+    const http = report.http > 0 ? "\nHTTP pengiriman: " + report.http : "";
+    return { text: heading + "\n" + label + http + "\nPengiriman ulang dikunci." };
   }
   const path = "/submission/" + report.uuid;
   const [submission, urls] = await Promise.all([
@@ -104,7 +151,9 @@ export async function processProduction(storage, { adminId, command, argument },
   const email = env.NETCRAFT_PRODUCTION_REPORTER_EMAIL?.trim();
   // Only drafts using the current form can match a new external approval.
   const reviewed = command === "confirm" && await storage.get(key);
-  const digest = reviewed?.form === 1 && reviewed.code ? await approvalDigest(reviewed) : null;
+  const reviewedUrls = reviewed?.urls ?? (reviewed?.url ? [reviewed.url] : []);
+  const digest = reviewedUrls.length === 1 && reviewed?.code && [1, 2].includes(reviewed.form)
+    ? await approvalDigest({ url: reviewedUrls[0], reason: reviewed.reason }) : null;
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
     const report = await txn.get("attempt");
@@ -116,17 +165,18 @@ export async function processProduction(storage, { adminId, command, argument },
       return { text: "Draf Production dibatalkan." };
     }
     if (command === "report") {
-      let url;
-      try { url = productionUrl(new URL(argument)); }
-      catch { return { text: "URL Production tidak valid. Gunakan URL HTTP atau HTTPS dengan domain publik." }; }
-      await txn.put(key, { url, form: 1 });
-      return { text: "Draf Production dibuat. Gunakan /prod_reason <alasan faktual>." };
+      let urls;
+      try { urls = parseUrls(argument); }
+      catch (error) { return { text: error.message }; }
+      await txn.put(key, { urls, form: 2 });
+      return { text: "Draf Production dibuat untuk " + urls.length + " URL unik. Gunakan /prod_reason <alasan faktual>." };
     }
     if (!draft) return { text: "Buat draf dengan /prod_report." };
     if (command === "evidence") {
       return { text: "Formulir diperbarui. Gunakan /prod_reason <alasan faktual>." };
     }
-    if (draft.form !== 1) return { text: "Buat ulang draf dengan /prod_report untuk memakai formulir terbaru." };
+    if (![1, 2].includes(draft.form)) return { text: "Buat ulang draf dengan /prod_report untuk memakai formulir terbaru." };
+    const urls = draft.urls ?? [draft.url];
     if (command === "reason") {
       const reason = argument.trim();
       if (!reason || reason.length > 1200) {
@@ -134,20 +184,20 @@ export async function processProduction(storage, { adminId, command, argument },
       }
       const code = crypto.randomUUID();
       await txn.put(key, { ...draft, reason, code });
-      return { text: "Draf Netcraft PRODUCTION\nURL: " + draft.url
-        + "\nAlasan: " + reason
-        + "\nKonfirmasi setelah persetujuan: /prod_confirm " + code };
+      return preview(urls, reason, code);
     }
+    if (command !== "confirm") return { text: productionHelp };
+    if (urls.length !== 1) return { text: "Pengiriman lebih dari satu URL masih terkunci." };
     if (!draft.code || draft.code !== argument) return { text: "Gunakan kode konfirmasi dari ringkasan draf terbaru." };
     if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
         reviewed?.code !== draft.code || !digest || digest !== env.NETCRAFT_PRODUCTION_APPROVED_SHA256) {
       return { text: "Pengiriman Production masih terkunci. Persetujuan untuk draf dan email tersebut diperlukan." };
     }
     // Reserve before the external call. A crash or uncertain response leaves the reservation closed.
-    const reserved = { owner: adminId, url: draft.url, state: "sending", at: new Date().toISOString() };
+    const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date().toISOString() };
     await txn.put("attempt", reserved);
     await txn.delete(key);
-    return { submit: draft, reserved };
+    return { submit: { url: urls[0], reason: draft.reason }, reserved };
   });
   if (action.lookup) return readReport(action.report);
   if (!action.submit) return action;

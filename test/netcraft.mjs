@@ -53,12 +53,15 @@ function harness(enabled = true) {
       }
     }
   };
-  return async (text, { user = 11, id = ++update, secret = "test" } = {}) => {
+  return async (text, { user = 11, id = ++update, secret = "test", callback, type = "private" } = {}) => {
     const pending = [];
+    const message = { text, from: { id: user }, chat: { id: user, type } };
     const response = await worker.fetch(new Request("https://worker.example.com/", {
       method: "POST",
       headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
-      body: JSON.stringify({ update_id: id, message: { text, from: { id: user }, chat: { id: user, type: "private" } } })
+      body: JSON.stringify({ update_id: id, ...(callback
+        ? { callback_query: { id: "mock-query", from: message.from, message, data: callback } }
+        : { message }) })
     }), env, { waitUntil: promise => pending.push(promise) });
     await Promise.all(pending);
     return response.status;
@@ -74,6 +77,23 @@ async function draft(send) {
 }
 
 const send = harness();
+{
+  const production = harness();
+  await production("/prod_report https://fixture.netcraft-test-domain.com/");
+  await production("/prod_reason Alasan sintetis");
+  const callback = messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal(await production("", { callback, secret: "wrong" }), 403);
+  const count = messages.length;
+  await production("", { callback, type: "group" });
+  assert.equal(messages.length, count);
+  await production("", { callback, user: 12 });
+  assert.ok(messages.slice(count).some(message => /admin yang diizinkan/.test(message.text)));
+  const beforeConfirm = messages.length;
+  await production("", { callback });
+  assert.ok(messages.slice(beforeConfirm).some(message => /Production masih terkunci/.test(message.text)));
+  await production("/prod_cancel");
+  assert.match(last(), /dibatalkan/);
+}
 assert.equal(await send("/report https://example.com", { secret: "wrong" }), 403);
 await send("/report https://example.com", { user: 12 });
 assert.match(last(), /hanya tersedia untuk admin/);

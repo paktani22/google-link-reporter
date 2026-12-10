@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { approvalDigest, processProduction, productionCommand, productionUrl } from "../src/netcraft-production.js";
+import { approvalDigest, processProduction, productionCallback, productionCommand, productionUrl } from "../src/netcraft-production.js";
 
 const url = "https://fixture.example.netcraft-test.example-path.com/";
 const email = "reporter@example.com";
@@ -58,13 +58,44 @@ const make = (env = approved) => {
 };
 async function draft(run) {
   assert.match((await run("report", url)).text, /Draf Production dibuat/);
-  return (await run("reason", reason)).text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
+  const result = await run("reason", reason);
+  assert.match(result.messages[0], /1 URL unik/);
+  assert.ok(result.text.includes(reason));
+  const code = result.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
+  assert.equal(productionCallback(result.markup.inline_keyboard[0][0].callback_data), "/prod_confirm " + code);
+  return code;
 }
 
 assert.equal(productionCommand("/status"), null);
 assert.deepEqual(productionCommand("/prod_status"), { command: "status", argument: "" });
 assert.deepEqual(productionCommand("/prod_reason " + reason), { command: "reason", argument: reason });
 assert.throws(() => productionUrl(new URL("https://example.com")));
+assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
+{
+  const run = make();
+  const second = url + "another";
+  assert.match((await run("report", url + "\r\n" + second + "\n" + url + "#duplicate")).text, /2 URL unik/);
+  assert.match((await run("report", url + "\nhttps://localhost/")).text, /baris 2/);
+  const preview = await run("reason", reason);
+  assert.deepEqual(preview.messages[0].split("\n").slice(1), ["1. " + url, "2. " + second]);
+  assert.ok(preview.text.includes(reason));
+  assert.equal(preview.markup, undefined);
+  assert.match((await run("confirm", crypto.randomUUID())).text, /lebih dari satu URL masih terkunci/);
+  assert.match((await run("cancel")).text, /dibatalkan/);
+  assert.match((await run("reason", reason)).text, /Buat draf/);
+  assert.equal(requests.length, 0);
+}
+{
+  const run = make();
+  const urls = Array.from({ length: 1001 }, (_, index) => url + index);
+  assert.match((await run("report", urls.join("\n"))).text, /1.000 URL unik/);
+  assert.match((await run("report", urls.slice(0, 1000).join("\n"))).text, /1000 URL unik/);
+  const preview = await run("reason", reason);
+  assert.ok(preview.messages.length > 1);
+  assert.ok(preview.messages.every(page => page.length <= 3900));
+  assert.ok(preview.messages.at(-1).includes("1000. " + urls[999]));
+  assert.equal(requests.length, 0);
+}
 {
   const run = make();
   for (const invalid of ["http://127.0.0.1", "https://service.internal", "ftp://valid-domain.com",
@@ -127,6 +158,7 @@ for (const scenario of [400, 401, 403, 429, "timeout", "sample", "redirect", 503
   const result = await run("confirm", code);
   assert.doesNotMatch(result.text, /Penerimaan pengajuan dikonfirmasi/);
   assert.match(result.text, /Pengiriman ulang dikunci/);
+  if (typeof scenario === "number") assert.match(result.text, new RegExp("HTTP pengiriman: " + scenario));
   await run("confirm", code);
   assert.equal(requests.length, count + 1);
 }

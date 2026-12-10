@@ -1,5 +1,5 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
-import { productionCommand, productionHelp, productionUrl, processProduction } from "./netcraft-production.js";
+import { productionCallback, productionCommand, productionHelp, processProduction } from "./netcraft-production.js";
 
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
@@ -337,9 +337,10 @@ export default {
     }
 
     const callback = update?.callback_query;
-    const isRefresh = callback?.data === "netcraft:prod_status" && typeof callback.id === "string";
-    const message = isRefresh
-      ? { chat: callback.message?.chat, from: callback.from, text: "/prod_status" }
+    const callbackCommand = typeof callback?.id === "string" &&
+      typeof callback.data === "string" && productionCallback(callback.data);
+    const message = callbackCommand
+      ? { chat: callback.message?.chat, from: callback.from, text: callbackCommand }
       : update?.message;
     if (
       message?.chat?.type !== "private" ||
@@ -361,7 +362,7 @@ export default {
     }
 
     const jobs = [handleMessage(message, env)];
-    if (isRefresh) jobs.push(telegramRequest(env, "answerCallbackQuery", { callback_query_id: callback.id }));
+    if (callbackCommand) jobs.push(telegramRequest(env, "answerCallbackQuery", { callback_query_id: callback.id }));
     ctx.waitUntil(Promise.all(jobs).catch(() => {
       console.error("Pemrosesan pesan Telegram gagal");
     }));
@@ -380,15 +381,6 @@ async function handleMessage(message, env) {
       await reply("Perintah Production tersedia untuk admin yang diizinkan.");
       return;
     }
-    if (production.command === "report") {
-      try {
-        if (production.argument.length > 1200) throw new Error("URL too long");
-        production.argument = productionUrl(validateUrl(new URL(production.argument)));
-      } catch {
-        await reply("Masukkan satu URL publik yang valid dan memiliki bukti ancaman.");
-        return;
-      }
-    }
     try {
       const object = env.TELEGRAM_UPDATES.idFromName("netcraft:production:stage-3a");
       const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/netcraft-production", {
@@ -397,7 +389,13 @@ async function handleMessage(message, env) {
         body: JSON.stringify({ ...production, adminId })
       });
       if (!result.ok) throw new Error("Production storage failed");
-      const { text: resultText, group, markup } = await result.json();
+      const { text: resultText, group, markup, messages = [] } = await result.json();
+      for (const page of messages) {
+        if (!await reply(page)) {
+          await reply("Ringkasan draf belum lengkap. Gunakan kembali /prod_reason untuk meninjaunya.");
+          return;
+        }
+      }
       await telegram(env, message.chat.id, resultText, markup);
       if (group && !await telegram(env, env.TELEGRAM_CHAT_ID, group)) {
         await reply("Pengiriman ringkasan Production ke grup belum terkonfirmasi.");
