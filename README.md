@@ -76,3 +76,8 @@ Flag `NETCRAFT_PRODUCTION_ENABLED` bernilai `false`. Persetujuan eksternal mengi
 Durable Object mengunci satu percobaan sebelum memanggil Netcraft. Penolakan, timeout, dan respons yang meragukan menahan percobaan berikutnya. Chat pribadi admin menampilkan UUID dan tombol status, sementara grup menerima ringkasan tanpa UUID atau email. Penerimaan HTTP dan UUID dilaporkan terpisah dari kecocokan URL, klasifikasi URL, dan tindakan Netcraft.
 
 Jalankan `node test/netcraft-production.mjs` dan `node test/netcraft.mjs`. Pengujian lokal memakai respons tiruan. Checkpoint rollback sebelum Tahap 3A adalah Git `stage-2-sandbox-config-verified` dan Cloudflare `227d0015-791e-44de-a802-881d36f95220`.
+## CRDF Threat Center
+
+Gunakan `/crdf_status` di chat pribadi admin untuk membaca status laporan Production yang telah diverifikasi. `/crdf_report <URL>` menyiapkan draf satu URL dan `/crdf_cancel` membatalkannya. CRDF v2 menerima daftar URL saja. Daftar Gmail tetap khusus alur Netcraft.
+
+Worker memakai Secret `CRDF_API_KEY`. Secret `CRDF_VERIFIED_TEST_RECEIPT` menyimpan referensi dan URL uji yang sudah diterima untuk pembacaan status serta pencegahan pengiriman ulang. `CRDF_PRODUCTION_ENABLED` tetap `false`. Pengiriman berikutnya memerlukan persetujuan khusus atas URL yang sama, digest `crdfApprovalDigest(url)` di Secret `CRDF_APPROVED_SHA256`, dan konfirmasi admin. Satu percobaan dicadangkan sebelum POST dan kegagalan tidak memicu retry. Gunakan `node test/crdf.mjs` untuk regresi lokal.

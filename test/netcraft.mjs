@@ -77,6 +77,11 @@ async function draft(send) {
 }
 
 const send = harness();
+await send("/crdf_status", { user: 12 });
+assert.match(last(), /admin yang diizinkan/);
+await send("/crdf_status", { secret: "wrong" }).then(status => assert.equal(status, 403));
+await send("", { callback: "crdf:status" });
+assert.ok(messages.slice(-2).some(message => /Belum ada pengajuan CRDF/.test(message.text)));
 {
   const production = harness();
   await production("/prod_report https://fixture.netcraft-test-domain.com/");

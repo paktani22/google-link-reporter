@@ -5,6 +5,7 @@ compatibility_date = "2026-11-20"
 [vars]
 NETCRAFT_SANDBOX_ENABLED = "true"
 NETCRAFT_PRODUCTION_ENABLED = "false"
+CRDF_PRODUCTION_ENABLED = "false"
 
 [[durable_objects.bindings]]
 name = "TELEGRAM_UPDATES"

@@ -1,6 +1,7 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
 import { productionCallback, productionCommand, productionHelp, productionReasonReply, processProduction } from "./netcraft-production.js";
 import { gmailMenu } from "./netcraft-gmail.js";
+import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
@@ -290,10 +291,11 @@ export class TelegramUpdate {
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/netcraft-production") {
+    if (path === "/netcraft-production" || path === "/crdf") {
       const input = await request.json();
       if (!isNetcraftAdmin(this.env, input.adminId)) return new Response(null, { status: 403 });
-      return Response.json(await processProduction(this.storage, input, this.env));
+      const process = path === "/crdf" ? processCrdf : processProduction;
+      return Response.json(await process(this.storage, input, this.env));
     }
     if (path === "/netcraft") {
       const input = await request.json();
@@ -339,7 +341,7 @@ export default {
 
     const callback = update?.callback_query;
     const callbackCommand = typeof callback?.id === "string" &&
-      typeof callback.data === "string" && productionCallback(callback.data);
+      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data));
     const message = callbackCommand
       ? { chat: callback.message?.chat, from: callback.from, text: callbackCommand }
       : update?.message;
@@ -376,15 +378,16 @@ async function handleMessage(message, env) {
   const text = message.text.trim();
   const adminId = message.from?.id;
   const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
-  const production = productionCommand(text) ?? productionReasonReply(message);
+  const crdf = crdfCommand(text);
+  const production = crdf ?? productionCommand(text) ?? productionReasonReply(message);
   if (production) {
     if (!isNetcraftAdmin(env, adminId)) {
       await reply("Perintah Production tersedia untuk admin yang diizinkan.");
       return;
     }
     try {
-      const object = env.TELEGRAM_UPDATES.idFromName("netcraft:production:stage-3a");
-      const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/netcraft-production", {
+      const object = env.TELEGRAM_UPDATES.idFromName(crdf ? "crdf:production:v1" : "netcraft:production:stage-3a");
+      const result = await env.TELEGRAM_UPDATES.get(object).fetch(crdf ? "https://updates/crdf" : "https://updates/netcraft-production", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...production, adminId })
@@ -402,8 +405,8 @@ async function handleMessage(message, env) {
         await reply("Pengiriman ringkasan Production ke grup belum terkonfirmasi.");
       }
     } catch {
-      console.error("Pemrosesan perintah Netcraft Production gagal");
-      await reply("Perintah Production belum dapat diselesaikan. Periksa /prod_status sebelum tindakan lain.");
+      console.error("Pemrosesan perintah Production gagal");
+      await reply("Perintah Production belum dapat diselesaikan. Periksa " + (crdf ? "/crdf_status" : "/prod_status") + " sebelum tindakan lain.");
     }
     return;
   }
@@ -449,7 +452,7 @@ async function handleMessage(message, env) {
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
     await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
       (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
-      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp : ""), isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
+      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp + "\n\n" + crdfHelp : ""), isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
     return;
   }
   if (text.startsWith("/")) {
