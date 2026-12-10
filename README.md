@@ -49,4 +49,10 @@ Klien hanya mengirim ke `POST /api/v3/test/report/urls` dan membaca `GET /api/v3
 
 Netcraft mendokumentasikan phishing, malware, web shell, dan sejumlah jenis penipuan. Istilah *scambling* mencakup penipuan terkait perjudian. Dokumentasi yang diperiksa belum menetapkan kategori untuk aktivitas perjudian tanpa bukti penipuan atau ancaman siber. Bot mengirim uji sintetis tanpa tag ancaman. Lihat [penjelasan Netcraft mengenai scambling](https://www.netcraft.com/blog/2026-world-cup-scams-targeting-fans).
 
-Penyimpanan Durable Object mencegah konfirmasi ganda lintas admin untuk URL uji selama satu jam. Respons yang tidak dapat dikonfirmasi tetap dicatat sebagai hasil yang belum terkonfirmasi. Kandidat Tahap 2 memerlukan persetujuan terpisah sebelum deployment produksi.
+Durable Object mencegah konfirmasi ganda lintas admin untuk setiap URL uji. Pengajuan terkonfirmasi berjarak minimal satu jam. Jika koneksi putus, waktu tunggu 15 detik habis, atau jawaban API tidak memastikan hasil, bot menahan pengajuan ulang URL tersebut sampai statusnya dapat dipastikan.
+
+Runtime Cloudflare proyek menolak `redirect: "error"` sebelum permintaan dikirim. Klien memakai `redirect: "manual"` dan menolak respons HTTP 3xx tanpa membuka alamat tujuan.
+
+Deployment Tahap 2 yang disetujui memakai Worker versi `4d8c63da-be08-4d37-89c7-35087d066dfd`. Untuk kembali ke Tahap 1 yang sudah diverifikasi, gunakan `npx wrangler rollback 50f7eba1-202d-4850-be52-9afbaa678b88 --name google-link-reporter`.
+
+Pada 10 Desember 2026, pengujian dari akun admin dengan `https://example.com/netcraft-sandbox-verify` mengonfirmasi UUID yang sama pada konfirmasi dan `/status`, status `processing`, dan tepat satu ringkasan di grup. Kedua URL dari percobaan sebelumnya tetap diblokir dari pengajuan ulang.

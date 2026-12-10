@@ -16,12 +16,13 @@ globalThis.fetch = async (target, init) => {
   if (url.hostname === "safebrowsing.googleapis.com") return Response.json({});
   if (url.hostname === "example.com") return new Response("<html>Example Domain</html>", { headers: { "content-type": "text/html" } });
   assert.equal(url.hostname, "report.netcraft.com");
-  assert.equal(init.redirect, "error");
+  assert.equal(init.redirect, "manual");
   if (url.pathname === "/api/v3/test/report/urls") {
     submissions.push(JSON.parse(init.body));
     if (mode === "throttle") return Response.json({}, { status: 429 });
     if (mode === "timeout") throw new DOMException("timeout", "TimeoutError");
     if (mode === "invalid") return Response.json({ message: "unverified success" });
+    if (mode === "redirect") return new Response(null, { status: 307, headers: { Location: "https://report.netcraft.com/api/v3/report/urls" } });
     return Response.json({ uuid });
   }
   assert.equal(url.pathname, "/api/v3/test/submission/" + uuid);
@@ -115,16 +116,22 @@ await send("/confirm " + secondCode, { user: 13 });
 assert.match(last(), /satu jam/);
 assert.equal(submissions.length, 1);
 
-for (const [scenario, expected] of [["throttle", /HTTP 429/], ["timeout", /Waktu tunggu/], ["invalid", /belum terkonfirmasi/]]) {
+for (const [scenario, expected] of [["throttle", /HTTP 429/], ["timeout", /Waktu tunggu/], ["invalid", /belum terkonfirmasi/], ["redirect", /Pengalihan Sandbox ditolak/]]) {
   mode = scenario;
   const attempt = harness();
   const token = await draft(attempt);
   const count = submissions.length;
   await attempt("/confirm " + token);
   assert.match(messages.at(-2).text, expected);
-  assert.doesNotMatch(last(), /uji example.com terkonfirmasi/);
+  assert.match(last(), /belum terkonfirmasi/);
   await attempt("/confirm " + token);
   assert.equal(submissions.length, count + 1);
+  if (scenario !== "throttle") {
+    const newCode = await draft(attempt);
+    await attempt("/confirm " + newCode);
+    assert.match(last(), /Pengiriman ulang URL ini diblokir/);
+    assert.equal(submissions.length, count + 1);
+  }
 }
 
 const old = harness(false);

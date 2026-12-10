@@ -1,5 +1,8 @@
 const sandbox = "https://report.netcraft.com/api/v3/test";
 const testUrl = "https://example.com/";
+const recheckUrl = "https://example.com/netcraft-sandbox-retest";
+const verificationUrl = "https://example.com/netcraft-sandbox-verify";
+const allowedUrls = new Set([testUrl, recheckUrl, verificationUrl]);
 const hour = 60 * 60 * 1000;
 const uuidPattern = /^[A-Za-z0-9_-]{16,128}$/;
 
@@ -17,16 +20,26 @@ export function isNetcraftAdmin(env, id) {
 }
 
 async function callSandbox(path, body) {
+  const signal = AbortSignal.timeout(15000);
   try {
     const response = await fetch(sandbox + path, {
       method: body ? "POST" : "GET",
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
-      redirect: "error",
-      signal: AbortSignal.timeout(6500)
+      redirect: "manual",
+      signal
     });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
+      return { status: response.status, data: null };
+    }
     return { status: response.status, data: await response.json().catch(() => null) };
-  } catch {
+  } catch (error) {
+    console.error("Koneksi Netcraft Sandbox gagal", {
+      operation: body ? "submit" : "status",
+      timeout: signal.aborted,
+      errorType: error instanceof TypeError ? "TypeError" : "request-error"
+    });
     return { status: 0, data: null };
   }
 }
@@ -36,12 +49,12 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
     if (command === "report") {
-      if (argument !== testUrl) return { text: "Gunakan /report https://example.com untuk Sandbox." };
+      if (!allowedUrls.has(argument)) return { text: "Gunakan /report https://example.com untuk Sandbox." };
       if (draft?.state === "draft" || (draft?.state === "sending" && draft.expires > Date.now())) {
         return { text: "Selesaikan draf yang ada atau gunakan /cancel." };
       }
-      await txn.put(key, { state: "draft", url: testUrl });
-      return { text: "Draf Sandbox dibuat untuk " + testUrl + ". Tambahkan keterangan dengan /reason <keterangan uji>." };
+      await txn.put(key, { state: "draft", url: argument });
+      return { text: "Draf Sandbox dibuat untuk " + argument + ". Tambahkan keterangan dengan /reason <keterangan uji>." };
     }
     if (!draft) return { text: "Belum ada draf atau pengujian Sandbox." };
     if (command === "cancel") {
@@ -63,10 +76,15 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
     }
     if (!draft.reason || argument !== draft.code) return { text: "Gunakan kode /confirm dari ringkasan draf terbaru." };
     const now = Date.now();
-    if ((await txn.get("nextSubmission") ?? 0) > now) return { text: "Pengujian URL ini sudah dikirim atau menunggu konfirmasi. Gunakan /status atau coba lagi setelah satu jam." };
-    await txn.put("nextSubmission", now + hour);
+    const guardKey = "submission:" + draft.url;
+    const guard = await txn.get(guardKey);
+    if ((draft.url === testUrl && await txn.get("nextSubmission")) || (guard && !guard.retryAfter)) {
+      return { text: "Pengajuan sebelumnya belum terkonfirmasi. Pengiriman ulang URL ini diblokir sampai statusnya dapat dipastikan." };
+    }
+    if (guard?.retryAfter > now) return { text: "URL ini baru saja diproses. Gunakan /status atau coba lagi setelah satu jam." };
+    await txn.put(guardKey, { code: draft.code });
     await txn.put(key, { state: "sending", code: draft.code, expires: now + hour });
-    return { submit: draft };
+    return { submit: draft, guardKey };
   });
 
   if (action.lookup) {
@@ -86,20 +104,26 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
   });
   const uuid = result.data?.uuid;
   const accepted = result.status === 200 && typeof uuid === "string" && uuidPattern.test(uuid);
-  const unknown = result.status === 0 || result.status >= 500 || result.status === 200;
+  const redirected = result.status >= 300 && result.status < 400;
+  const unknown = !accepted && (result.status === 0 || result.status >= 500 || result.status === 200 || redirected);
   await storage.transaction(async txn => {
     const current = await txn.get(key);
     if (current?.state === "sending" && current.code === action.submit.code) {
       await txn.put(key, { state: accepted ? "accepted" : unknown ? "unknown" : "failed", ...(accepted && { uuid }) });
     }
+    const guard = await txn.get(action.guardKey);
+    if (guard?.code === action.submit.code && !unknown) {
+      await txn.put(action.guardKey, { ...guard, retryAfter: Date.now() + hour });
+    }
   });
-  if (!accepted) return { text: sandboxFailure(result.status, "Pengajuan Sandbox belum terkonfirmasi"), group: "NETCRAFT SANDBOX\nPengajuan uji example.com belum terkonfirmasi." };
+  if (!accepted) return { text: sandboxFailure(result.status, "Pengajuan Sandbox belum terkonfirmasi"), group: "NETCRAFT SANDBOX\nPengajuan uji " + action.submit.url + " belum terkonfirmasi." };
   return { text: "Netcraft Sandbox mengonfirmasi pengajuan uji.\nUUID: " + uuid + "\nGunakan /status untuk memeriksa hasil pemrosesan.",
-    group: "NETCRAFT SANDBOX\nPengajuan uji example.com terkonfirmasi. Tidak ada laporan resmi." };
+    group: "NETCRAFT SANDBOX\nPengajuan uji " + action.submit.url + " terkonfirmasi. Tidak ada laporan resmi." };
 }
 
 function sandboxFailure(status, description) {
   if (status === 429) return description + ". Netcraft membatasi laju permintaan (HTTP 429).";
+  if (status >= 300 && status < 400) return description + ". Pengalihan Sandbox ditolak.";
   if (!status) return description + ". Waktu tunggu habis atau koneksi gagal.";
   return description + " (HTTP " + status + ").";
 }
