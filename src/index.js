@@ -1,5 +1,5 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
-import { productionCallback, productionCommand, productionHelp, processProduction } from "./netcraft-production.js";
+import { productionCallback, productionCommand, productionHelp, productionReasonReply, processProduction } from "./netcraft-production.js";
 import { gmailMenu } from "./netcraft-gmail.js";
 
 const JUDI_STRONG = [
@@ -376,7 +376,7 @@ async function handleMessage(message, env) {
   const text = message.text.trim();
   const adminId = message.from?.id;
   const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
-  const production = productionCommand(text);
+  const production = productionCommand(text) ?? productionReasonReply(message);
   if (production) {
     if (!isNetcraftAdmin(env, adminId)) {
       await reply("Perintah Production tersedia untuk admin yang diizinkan.");

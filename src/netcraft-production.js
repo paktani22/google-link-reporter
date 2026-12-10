@@ -12,10 +12,19 @@ const takedowns = { "not injected": "Belum diteruskan", "not started": "Belum di
   "in progress": "Sedang berlangsung", resolved: "Selesai menurut Netcraft" };
 
 export const productionHelp = "Production admin: /prod_report <URL> (satu URL per baris), /prod_reason <alasan>, /prod_confirm <kode>, /prod_cancel, /prod_status. Draf multi-URL dapat ditinjau, pengiriman saat ini dibatasi satu URL.";
+const reasonPrompt = "Balas pesan ini dengan alasan faktual untuk draf Production.";
+const reasonPromptPattern = /^Draf Production dibuat untuk \d+ URL unik\.\nBalas pesan ini dengan alasan faktual untuk draf Production\.$/;
 
 export function productionCommand(text) {
   const match = productionCommands.exec(text);
   return match && { command: match[1].toLowerCase(), argument: match[2]?.trim() ?? "" };
+}
+
+export function productionReasonReply(message) {
+  const original = message.reply_to_message;
+  return original?.from?.is_bot === true && original.from.username?.toLowerCase() === "googlelinkreporter2026_bot" &&
+    reasonPromptPattern.test(original.text) && !message.text.trimStart().startsWith("/")
+    ? { command: "reason", argument: message.text.trim() } : null;
 }
 
 export function productionCallback(data) {
@@ -151,6 +160,7 @@ async function readReport(report) {
   return { text: heading + "\nHTTP 200 dan UUID Production diterima." +
     "\nUUID: " + report.uuid +
     "\nStatus pengajuan: " + (state || "Belum terverifikasi") +
+    (submission.status !== 200 ? "\nBaca pengajuan: " + failure(submission.status) : "") +
     "\nURL tercantum: " + (match ? match.url : "Belum terverifikasi") +
     "\nPemeriksaan URL: " + (states[match?.url_state] ?? "Belum terverifikasi") +
     "\nTindakan Netcraft: " + (takedowns[match?.url_takedown_state] ?? "Belum terverifikasi"),
@@ -189,7 +199,8 @@ export async function processProduction(storage, { adminId, command, argument },
       try { urls = parseUrls(argument); }
       catch (error) { return { text: error.message }; }
       await txn.put(key, { urls, form: 2 });
-      return { text: "Draf Production dibuat untuk " + urls.length + " URL unik. Gunakan /prod_reason <alasan faktual>." };
+      return { text: "Draf Production dibuat untuk " + urls.length + " URL unik.\n" + reasonPrompt,
+        markup: { force_reply: true, input_field_placeholder: "Alasan faktual" } };
     }
     if (!draft) return { text: "Buat draf dengan /prod_report." };
     if (command === "evidence") {
@@ -198,7 +209,7 @@ export async function processProduction(storage, { adminId, command, argument },
     if (![1, 2].includes(draft.form)) return { text: "Buat ulang draf dengan /prod_report untuk memakai formulir terbaru." };
     const urls = draft.urls ?? [draft.url];
     if (command === "reason") {
-      const reason = argument.trim();
+      const reason = argument.replace(/^(?:\/prod_reason(?:@GoogleLinkReporter2026_bot)?(?:\s+|$))+/i, "").trim();
       if (!reason || reason.length > 1200) {
         return { text: "Tulis alasan faktual sepanjang 1–1200 karakter." };
       }
@@ -239,7 +250,7 @@ export async function processProduction(storage, { adminId, command, argument },
   await storage.put("attempt", report);
   if (!received) return readReport(report);
   return {
-    text: "NETCRAFT PRODUCTION\nPenerimaan pengajuan dikonfirmasi.\nWaktu pengiriman UTC: " + report.at +
+    text: "NETCRAFT PRODUCTION\nPenerimaan pengajuan dikonfirmasi (HTTP " + result.status + ").\nWaktu pengiriman UTC: " + report.at +
       "\nUUID: " + uuid + "\nPilih Perbarui Status untuk memverifikasi catatan URL.",
     markup: reportButtons(uuid),
     group: "NETCRAFT PRODUCTION\nPenerimaan satu pengajuan dikonfirmasi. Klasifikasi URL dan tindakan Netcraft belum diverifikasi."

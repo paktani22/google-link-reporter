@@ -53,9 +53,9 @@ function harness(enabled = true) {
       }
     }
   };
-  return async (text, { user = 11, id = ++update, secret = "test", callback, type = "private" } = {}) => {
+  return async (text, { user = 11, id = ++update, secret = "test", callback, type = "private", replyTo } = {}) => {
     const pending = [];
-    const message = { text, from: { id: user }, chat: { id: user, type } };
+    const message = { text, from: { id: user }, chat: { id: user, type }, reply_to_message: replyTo };
     const response = await worker.fetch(new Request("https://worker.example.com/", {
       method: "POST",
       headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
@@ -80,7 +80,10 @@ const send = harness();
 {
   const production = harness();
   await production("/prod_report https://fixture.netcraft-test-domain.com/");
-  await production("/prod_reason Alasan sintetis");
+  const prompt = messages.at(-1);
+  assert.equal(prompt.reply_markup.force_reply, true);
+  await production("Alasan sintetis", { replyTo: { text: prompt.text,
+    from: { username: "GoogleLinkReporter2026_bot", is_bot: true } } });
   await production("", { callback: messages.findLast(message => message.reply_markup).reply_markup.inline_keyboard[0][0].callback_data });
   const callback = messages.findLast(message => message.reply_markup).reply_markup.inline_keyboard[0][0].callback_data;
   assert.equal(await production("", { callback, secret: "wrong" }), 403);

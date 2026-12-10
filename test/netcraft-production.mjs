@@ -7,6 +7,7 @@ const reason = "Synthetic description | line one\nLine two, exclusively for mock
 const uuid = "NetcraftProductionFixture_0123456789";
 const requests = [];
 let mode = "success";
+let expectedEmail = email;
 
 function makeStore() {
   const data = new Map();
@@ -32,7 +33,7 @@ globalThis.fetch = async (target, init) => {
   if (init.method === "POST") {
     assert.equal(endpoint.pathname, "/api/v3/report/urls");
     const body = JSON.parse(init.body);
-    assert.deepEqual(body, { email, urls: [{ url, reason }] });
+    assert.deepEqual(body, { email: expectedEmail, urls: [{ url, reason }] });
     if (mode === "timeout") throw new DOMException("mock timeout", "TimeoutError");
     if (mode === "redirect") return new Response(null, { status: 307, headers: { Location: "https://other.example.net/" } });
     if (mode === "sample") return Response.json({ uuid: "a".repeat(32) });
@@ -133,7 +134,7 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
     "https://user:pass@valid-domain.com", "https://valid-domain.com:8080", "https://[::1]"]) {
     assert.match((await run("report", invalid)).text, /tidak valid/);
   }
-  assert.match((await run("report", url)).text, /\/prod_reason/);
+  assert.equal((await run("report", url)).markup.force_reply, true);
   assert.match((await run("reason", "  ")).text, /1–1200/);
   assert.match((await run("evidence", "old format")).text, /\/prod_reason/);
   assert.equal(requests.length, 0);
@@ -194,4 +195,24 @@ for (const scenario of [400, 401, 403, 429, "timeout", "sample", "redirect", 503
   await run("confirm", code);
   assert.equal(requests.length, count + 1);
 }
-console.log("PASS: Production configuration lock, exact approval, single POST, separate group summary, status and buttons, URL mismatch and HTTP failures");
+{
+  mode = "success";
+  expectedEmail = "approved-alternate@gmail.com";
+  const run = make({ ...approved,
+    NETCRAFT_PRODUCTION_GMAIL_SEED: email + "," + expectedEmail,
+    NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED: expectedEmail,
+    NETCRAFT_PRODUCTION_APPROVED_SHA256: await approvalDigest({ url, reason, email: expectedEmail })
+  });
+  await run("report", url);
+  await run("reason", "/prod_reason " + reason);
+  const preview = await run("gmail", "pick 1");
+  assert.ok(preview.text.includes(reason));
+  assert.doesNotMatch(preview.text, /\/prod_reason/);
+  const code = preview.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
+  const before = requests.length;
+  assert.match((await run("confirm", code)).text, /HTTP 200/);
+  await run("gmail", "pick 0");
+  assert.match((await run("report", url)).text, /Satu percobaan/);
+  assert.equal(requests.length, before + 1);
+}
+console.log("PASS: Production configuration lock, approved Gmail payload, single POST, separate group summary, status and buttons, URL mismatch and HTTP failures");
