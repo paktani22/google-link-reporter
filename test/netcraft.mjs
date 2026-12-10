@@ -77,6 +77,11 @@ async function draft(send) {
 }
 
 const send = harness();
+await send("/menu");
+assert.match(last(), /Spamhaus: menunggu verifikasi Production/);
+assert.ok(messages.at(-1).reply_markup.inline_keyboard.flat().some(button => button.text === "Kuota CRDF"));
+await send("", { callback: "menu:spamhaus" });
+assert.ok(messages.slice(-2).some(message => /Spamhaus menunggu login/.test(message.text)));
 await send("/crdf_status", { user: 12 });
 assert.match(last(), /admin yang diizinkan/);
 await send("/crdf_status", { secret: "wrong" }).then(status => assert.equal(status, 403));

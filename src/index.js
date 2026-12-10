@@ -3,6 +3,31 @@ import { productionCallback, productionCommand, productionHelp, productionReason
 import { gmailMenu } from "./netcraft-gmail.js";
 import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 
+const serviceMenu = { inline_keyboard: [
+  [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
+  [{ text: "Spamhaus", callback_data: "menu:spamhaus" }, { text: "Buat laporan", callback_data: "menu:create" }],
+  [{ text: "Cek status laporan", callback_data: "menu:status" }, { text: "Riwayat CRDF", callback_data: "crdf:history" }],
+  [{ text: "📧 Daftar Gmail", callback_data: "netcraft:gmail:list" }, { text: "Kuota CRDF", callback_data: "crdf:quota" }],
+  [{ text: "Panduan penggunaan", callback_data: "menu:help" }]
+] };
+function serviceStatus(env) {
+  const crdf = env.CRDF_API_KEY ? "akses Production terverifikasi" : "key belum tersedia";
+  const sandbox = env.NETCRAFT_SANDBOX_ENABLED === "true" ? "Sandbox aktif" : "Sandbox terkunci";
+  const dispatch = (enabled, approval) => enabled === "true" && Boolean(approval) ? "memerlukan konfirmasi admin" : "terkunci";
+  return "CRDF: " + crdf + ", pengiriman " + dispatch(env.CRDF_PRODUCTION_ENABLED, env.CRDF_APPROVED_SHA256) +
+    ".\nNetcraft: " + sandbox + ", Production " +
+    dispatch(env.NETCRAFT_PRODUCTION_ENABLED, env.NETCRAFT_PRODUCTION_APPROVED_SHA256) +
+    ".\nSpamhaus: menunggu verifikasi Production.";
+}
+const serviceDetails = {
+  crdf: crdfHelp,
+  netcraft: "Netcraft Sandbox: /report dan /status. Production terkunci. " + productionHelp,
+  spamhaus: "Spamhaus menunggu login, API key, dan bukti pengiriman Production.",
+  create: "Pilih /crdf_report untuk draf CRDF atau /prod_report untuk draf Netcraft Production. Tempel satu URL per baris.",
+  status: "Pilih /crdf_status, /prod_status, atau /status untuk Sandbox Netcraft.",
+  help: "Konfirmasikan laporan hanya setelah persetujuan admin. CRDF menerima URL. Netcraft Production menerima URL dan alasan serta memakai Gmail yang dipilih."
+};
+
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
   "slot online", "casino online", "kasino online",
@@ -341,7 +366,8 @@ export default {
 
     const callback = update?.callback_query;
     const callbackCommand = typeof callback?.id === "string" &&
-      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data));
+      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data) ??
+        (/^menu:(home|crdf|netcraft|spamhaus|create|status|help)$/.test(callback.data) ? "/menu " + callback.data.slice(5) : null));
     const message = callbackCommand
       ? { chat: callback.message?.chat, from: callback.from, text: callbackCommand }
       : update?.message;
@@ -378,6 +404,13 @@ async function handleMessage(message, env) {
   const text = message.text.trim();
   const adminId = message.from?.id;
   const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
+  const menu = /^\/menu(?:@GoogleLinkReporter2026_bot)?(?:\s+(home|crdf|netcraft|spamhaus|create|status|help))?$/i.exec(text);
+  if (menu) {
+    if (!isNetcraftAdmin(env, adminId)) return reply("Menu pelaporan tersedia untuk admin yang diizinkan.");
+    const section = menu[1]?.toLowerCase() ?? "home";
+    return telegram(env, message.chat.id, section === "home" ? serviceStatus(env) : serviceDetails[section],
+      section === "home" ? serviceMenu : { inline_keyboard: [[{ text: "Kembali ke menu utama", callback_data: "menu:home" }]] });
+  }
   const crdf = crdfCommand(text);
   const production = crdf ?? productionCommand(text) ?? productionReasonReply(message);
   if (production) {
@@ -446,7 +479,7 @@ async function handleMessage(message, env) {
     return;
   }
   if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
+    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
