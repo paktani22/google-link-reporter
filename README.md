@@ -35,3 +35,18 @@ npx wrangler rollback 1b87e114-c228-44e0-9d45-375b480f6f30 --name google-link-re
 ```
 
 Cloudflare membatasi rollback ke sebelum migrasi Durable Object. Pertahankan binding dan konfigurasi migrasi jika perlu membangun ulang versi rollback dari cadangan. Setelah rollback, periksa ulang HTTP dan webhook.
+
+## Tahap 2 · Netcraft Sandbox
+
+Kode Tahap 1 tersimpan sebagai commit `00ca290` dan tag `stage-1-recovery`. Kandidat Tahap 2 dapat diuji dengan `node test/netcraft.mjs`. Untuk lingkungan uji terisolasi, gunakan `NETCRAFT_SANDBOX_ENABLED=true` dan set `NETCRAFT_ADMIN_IDS` ke daftar ID pengguna Telegram numerik yang dipisahkan koma. Perintah Sandbox hanya berlaku di chat pribadi.
+
+1. Buat draf dengan `/report https://example.com`.
+2. Isi keterangan faktual dengan `/reason <keterangan uji>`. Bot menampilkan draf dan kode konfirmasi.
+3. Jalankan `/confirm <kode>` untuk mengirim pengujian, atau `/cancel` untuk membatalkan draf.
+4. Gunakan `/status` untuk memeriksa pengajuan terakhir. Bot menampilkan UUID pada konfirmasi dan status di chat pribadi admin. Pemrosesan oleh Netcraft dapat menyusul. Ringkasan grup tidak memuat UUID.
+
+Klien hanya mengirim ke `POST /api/v3/test/report/urls` dan membaca `GET /api/v3/test/submission/{uuid}`. Uji dengan email contoh dan tanpa API key atau screenshot menghasilkan HTTP 200 untuk kedua operasi. Email dan daftar URL diwajibkan skema. Keterangan dan screenshot opsional. Netcraft mendokumentasikan maksimum 1.000 URL per pengajuan serta HTTP 429, sementara angka batas waktu dan tarif tidak tercantum dalam spesifikasi yang diperiksa. Lihat [OpenAPI resmi](https://report.netcraft.com/api/v3/api.json) dan [FAQ Netcraft](https://report.netcraft.com/faqs).
+
+Netcraft mendokumentasikan phishing, malware, web shell, dan sejumlah jenis penipuan. Istilah *scambling* mencakup penipuan terkait perjudian. Dokumentasi yang diperiksa belum menetapkan kategori untuk aktivitas perjudian tanpa bukti penipuan atau ancaman siber. Bot mengirim uji sintetis tanpa tag ancaman. Lihat [penjelasan Netcraft mengenai scambling](https://www.netcraft.com/blog/2026-world-cup-scams-targeting-fans).
+
+Penyimpanan Durable Object mencegah konfirmasi ganda lintas admin untuk URL uji selama satu jam. Respons yang tidak dapat dikonfirmasi tetap dicatat sebagai hasil yang belum terkonfirmasi. Kandidat Tahap 2 memerlukan persetujuan terpisah sebelum deployment produksi.

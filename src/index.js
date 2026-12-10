@@ -1,3 +1,4 @@
+import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
 
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
@@ -275,11 +276,19 @@ async function telegram(env, chatId, text) {
 }
 
 export class TelegramUpdate {
-  constructor(state) {
+  constructor(state, env) {
     this.storage = state.storage;
+    this.env = env;
   }
 
-  async fetch() {
+  async fetch(request) {
+    if (new URL(request.url).pathname === "/netcraft") {
+      const input = await request.json();
+      if (this.env.NETCRAFT_SANDBOX_ENABLED !== "true" || !isNetcraftAdmin(this.env, input.adminId)) {
+        return new Response(null, { status: 403 });
+      }
+      return Response.json(await processNetcraft(this.storage, input));
+    }
     return this.storage.transaction(async txn => {
       if (await txn.get("claimed")) return new Response(null, { status: 409 });
       await txn.put("claimed", true);
@@ -345,12 +354,50 @@ export default {
 async function handleMessage(message, env) {
   const reply = text => telegram(env, message.chat.id, text);
   const text = message.text.trim();
+  const adminId = message.from?.id;
+  const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
+  const netcraft = netcraftCommand(text);
+  if (netcraft) {
+    if (!sandboxAdmin) {
+      await reply("Perintah Netcraft hanya tersedia untuk admin Sandbox yang diizinkan.");
+      return;
+    }
+    if (netcraft.command === "report") {
+      try {
+        const url = validateUrl(new URL(netcraft.argument));
+        url.hash = "";
+        netcraft.argument = url.href;
+      } catch {
+        await reply("URL tidak valid. Gunakan /report https://example.com untuk Sandbox.");
+        return;
+      }
+    }
+    try {
+      const object = env.TELEGRAM_UPDATES.idFromName("netcraft:sandbox");
+      const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/netcraft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...netcraft, adminId })
+      });
+      if (!result.ok) throw new Error("Sandbox storage failed");
+      const { text: resultText, group } = await result.json();
+      await reply(resultText);
+      if (group && !await telegram(env, env.TELEGRAM_CHAT_ID, group)) {
+        await reply("Pengiriman hasil pengujian ke grup belum terkonfirmasi.");
+      }
+    } catch {
+      console.error("Pemrosesan perintah Netcraft Sandbox gagal");
+      await reply("Perintah Sandbox belum dapat diselesaikan. Periksa /status sebelum mengulang.");
+    }
+    return;
+  }
   if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
     await reply("GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan");
     return;
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await reply("Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar.");
+    await reply("Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
+      (sandboxAdmin ? "\n\n" + netcraftHelp : ""));
     return;
   }
   if (text.startsWith("/")) {
