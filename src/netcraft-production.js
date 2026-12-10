@@ -2,6 +2,7 @@ const base = "https://report.netcraft.com/api/v3";
 const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const maxUrls = 1000;
+class ExampleDomainError extends Error {}
 const states = { processing: "Sedang diperiksa", "no threats": "Tidak ditemukan ancaman",
   unavailable: "URL tidak dapat diakses", malicious: "Terdeteksi berbahaya",
   rejected: "Ditolak Netcraft", suspicious: "Mencurigakan" };
@@ -24,14 +25,17 @@ export function productionCallback(data) {
 function parseUrls(argument) {
   const urls = new Set();
   for (const [index, line] of argument.split(/\r?\n/).entries()) {
-    const entry = line.trim();
+    const trimmed = line.trim();
+    const markdown = /^\[(https?:\/\/[^\]]+)\]\((https?:\/\/.+)\)$/i.exec(trimmed);
+    const entry = markdown && markdown[1] === markdown[2] ? markdown[2] : trimmed;
     if (!entry) continue;
     try {
       if (entry.length > 1200 || /\s/.test(entry) || !/^https?:\/\//i.test(entry)) throw new Error();
       const url = productionUrl(new URL(entry));
       if (url.length > 1200) throw new Error();
       urls.add(url);
-    } catch {
+    } catch (error) {
+      if (error instanceof ExampleDomainError) throw error;
       throw new Error("URL Production tidak valid pada baris " + (index + 1) + ". Gunakan satu URL HTTP atau HTTPS publik per baris.");
     }
     if (urls.size > maxUrls) throw new Error("Draf melebihi batas 1.000 URL unik.");
@@ -62,10 +66,13 @@ function preview(urls, reason, code) {
 
 export function productionUrl(url) {
   const hostname = url.hostname.toLowerCase().replace(/\.+$/, "");
+  if (/(?:^|\.)(?:example\.(?:com|net|org)|example)$/.test(hostname)) {
+    throw new ExampleDomainError("Domain contoh tidak dapat digunakan untuk laporan Production");
+  }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
       (url.port && !["80", "443"].includes(url.port)) || !hostname.includes(".") ||
       /^\d+\.\d+\.\d+\.\d+$/.test(hostname) ||
-      /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost|local|internal)$/.test(hostname)) {
+      /(?:^|\.)(?:invalid|test|localhost|local|internal)$/.test(hostname)) {
     throw new Error("Production requires a real public domain");
   }
   url.hostname = hostname;

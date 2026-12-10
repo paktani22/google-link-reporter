@@ -70,6 +70,19 @@ assert.equal(productionCommand("/status"), null);
 assert.deepEqual(productionCommand("/prod_status"), { command: "status", argument: "" });
 assert.deepEqual(productionCommand("/prod_reason " + reason), { command: "reason", argument: reason });
 assert.throws(() => productionUrl(new URL("https://example.com")));
+{
+  const run = make();
+  const exampleMessage = "Domain contoh tidak dapat digunakan untuk laporan Production";
+  for (const input of ["https://example.com", "[https://example.com](https://example.com)",
+    url + "\nhttps://www.example.org/"]) {
+    const command = productionCommand("/prod_report " + input);
+    assert.deepEqual(command, { command: "report", argument: input });
+    assert.equal((await run(command.command, command.argument)).text, exampleMessage);
+  }
+  assert.match((await run("report", `[${url}](${url})`)).text, /1 URL unik/);
+  assert.match((await run("report", `[${url}](https://elsewhere.example.org/)`)).text, /tidak valid/);
+  assert.equal(requests.length, 0);
+}
 assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
 {
   const run = make();
