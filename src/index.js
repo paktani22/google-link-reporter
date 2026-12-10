@@ -1,4 +1,5 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
+import { productionCommand, productionHelp, productionUrl, processProduction } from "./netcraft-production.js";
 
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
@@ -243,22 +244,27 @@ async function checkGoogle(link, key, signal) {
   return data.matches ?? [];
 }
 
-async function telegram(env, chatId, text) {
+function telegram(env, chatId, text, markup) {
+  return telegramRequest(env, "sendMessage", {
+    chat_id: chatId,
+    text,
+    link_preview_options: { is_disabled: true },
+    ...(markup && { reply_markup: markup })
+  });
+}
+
+async function telegramRequest(env, method, body) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     console.error("Binding token Telegram belum tersedia");
     return false;
   }
   try {
     const response = await fetch(
-      "https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage",
+      "https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/" + method,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          link_preview_options: { is_disabled: true }
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(5000)
       }
     );
@@ -282,7 +288,13 @@ export class TelegramUpdate {
   }
 
   async fetch(request) {
-    if (new URL(request.url).pathname === "/netcraft") {
+    const path = new URL(request.url).pathname;
+    if (path === "/netcraft-production") {
+      const input = await request.json();
+      if (!isNetcraftAdmin(this.env, input.adminId)) return new Response(null, { status: 403 });
+      return Response.json(await processProduction(this.storage, input, this.env));
+    }
+    if (path === "/netcraft") {
       const input = await request.json();
       if (this.env.NETCRAFT_SANDBOX_ENABLED !== "true" || !isNetcraftAdmin(this.env, input.adminId)) {
         return new Response(null, { status: 403 });
@@ -324,7 +336,11 @@ export default {
       return new Response("Bad Request", { status: 400 });
     }
 
-    const message = update?.message;
+    const callback = update?.callback_query;
+    const isRefresh = callback?.data === "netcraft:prod_status" && typeof callback.id === "string";
+    const message = isRefresh
+      ? { chat: callback.message?.chat, from: callback.from, text: "/prod_status" }
+      : update?.message;
     if (
       message?.chat?.type !== "private" ||
       !Number.isSafeInteger(message.chat.id) ||
@@ -344,7 +360,9 @@ export default {
       return new Response("Try Again", { status: 503 });
     }
 
-    ctx.waitUntil(handleMessage(message, env).catch(() => {
+    const jobs = [handleMessage(message, env)];
+    if (isRefresh) jobs.push(telegramRequest(env, "answerCallbackQuery", { callback_query_id: callback.id }));
+    ctx.waitUntil(Promise.all(jobs).catch(() => {
       console.error("Pemrosesan pesan Telegram gagal");
     }));
     return new Response("OK");
@@ -356,6 +374,40 @@ async function handleMessage(message, env) {
   const text = message.text.trim();
   const adminId = message.from?.id;
   const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
+  const production = productionCommand(text);
+  if (production) {
+    if (!isNetcraftAdmin(env, adminId)) {
+      await reply("Perintah Production tersedia untuk admin yang diizinkan.");
+      return;
+    }
+    if (production.command === "report") {
+      try {
+        if (production.argument.length > 1200) throw new Error("URL too long");
+        production.argument = productionUrl(validateUrl(new URL(production.argument)));
+      } catch {
+        await reply("Masukkan satu URL publik yang valid dan memiliki bukti ancaman.");
+        return;
+      }
+    }
+    try {
+      const object = env.TELEGRAM_UPDATES.idFromName("netcraft:production:stage-3a");
+      const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/netcraft-production", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...production, adminId })
+      });
+      if (!result.ok) throw new Error("Production storage failed");
+      const { text: resultText, group, markup } = await result.json();
+      await telegram(env, message.chat.id, resultText, markup);
+      if (group && !await telegram(env, env.TELEGRAM_CHAT_ID, group)) {
+        await reply("Pengiriman ringkasan Production ke grup belum terkonfirmasi.");
+      }
+    } catch {
+      console.error("Pemrosesan perintah Netcraft Production gagal");
+      await reply("Perintah Production belum dapat diselesaikan. Periksa /prod_status sebelum tindakan lain.");
+    }
+    return;
+  }
   const netcraft = netcraftCommand(text);
   if (netcraft) {
     if (!sandboxAdmin) {
@@ -397,7 +449,8 @@ async function handleMessage(message, env) {
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
     await reply("Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
-      (sandboxAdmin ? "\n\n" + netcraftHelp : ""));
+      (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
+      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp : ""));
     return;
   }
   if (text.startsWith("/")) {

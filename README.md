@@ -64,3 +64,13 @@ Pemeriksaan lanjutan menemukan bahwa Sandbox mengembalikan JSON identik untuk UU
 OpenAPI untuk pelaporan URL mewajibkan `email` dan `urls`, mendokumentasikan respons 401/403, dan tidak menetapkan skema API key umum. Isi `source` hanya jika Netcraft menerbitkan UUID sumber. Batas yang tercantum adalah 1.000 URL per pengajuan dan HTTP 429 ketika laju permintaan dibatasi. Tarif dan angka batas per periode perlu dikonfirmasi dengan Netcraft. Lihat [OpenAPI Netcraft](https://report.netcraft.com/api/v3/api.json) dan [halaman harga Netcraft](https://www.netcraft.com/get-pricing).
 
 Untuk verifikasi individual di kemudian hari, gunakan UUID pengajuan dari respons production, baca `GET /api/v3/submission/{uuid}`, lalu cocokkan URL yang dilaporkan dengan catatan dan `url_state` dari `GET /api/v3/submission/{uuid}/urls`. Periksa pagination bila ada beberapa URL. Endpoint `POST /api/v3/submission/{uuid}/url_uuids` mendokumentasikan cara mendapatkan UUID untuk URL tertentu setelah pemrosesan. Simpan UUID pengajuan secara privat karena tautan hasil dapat dibuka oleh siapa pun yang memilikinya. [OpenAPI Netcraft](https://report.netcraft.com/api/v3/api.json) · [FAQ Netcraft](https://report.netcraft.com/faqs)
+
+## Tahap 3A · Production satu pengajuan
+
+Perintah Production di chat pribadi admin adalah `/prod_report <URL>`, `/prod_evidence kategori | alasan | bukti`, `/prod_confirm <kode>`, `/prod_cancel`, dan `/prod_status`. Sandbox tetap memakai perintah tanpa awalan `prod_`.
+
+Flag `NETCRAFT_PRODUCTION_ENABLED` bernilai `false` pada konfigurasi repositori. Atur email pelapor yang berizin sebagai Secret `NETCRAFT_PRODUCTION_REPORTER_EMAIL` dari pengaturan Worker. Setelah pengguna menyetujui URL, kategori, alasan, dan bukti, set Secret `NETCRAFT_PRODUCTION_APPROVED_SHA256` menggunakan hash yang dihasilkan `approvalDigest` untuk nilai draf yang sama. Aktivasi flag untuk deployment pengujian hanya dilakukan setelah persetujuan tersebut dan klarifikasi akses serta biaya.
+
+Durable Object mengunci satu percobaan sebelum memanggil Netcraft. Penolakan, timeout, dan respons yang meragukan menahan percobaan berikutnya. Chat pribadi admin menampilkan UUID dan tombol status, sementara grup menerima ringkasan tanpa UUID atau email. Penerimaan HTTP dan UUID dilaporkan terpisah dari kecocokan URL, klasifikasi URL, dan tindakan Netcraft.
+
+Jalankan `node test/netcraft-production.mjs` dan `node test/netcraft.mjs`. Pengujian lokal memakai respons tiruan. Checkpoint rollback sebelum Tahap 3A adalah Git `stage-2-sandbox-config-verified` dan Cloudflare `227d0015-791e-44de-a802-881d36f95220`.
