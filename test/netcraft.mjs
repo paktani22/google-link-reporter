@@ -35,7 +35,7 @@ function harness(enabled = true) {
   const env = {
     NETCRAFT_SANDBOX_ENABLED: String(enabled), NETCRAFT_ADMIN_IDS: "11, 13",
     TELEGRAM_WEBHOOK_SECRET: "test", TELEGRAM_BOT_TOKEN: "mock",
-    TELEGRAM_CHAT_ID: -99, GOOGLE_SAFE_BROWSING_KEY: "mock",
+    TELEGRAM_CHAT_ID: -99, GOOGLE_SAFE_BROWSING_KEY: "mock", NETCRAFT_PRODUCTION_GMAIL_SEED: "reporter@gmail.com",
     TELEGRAM_UPDATES: {
       idFromName: name => name,
       get(name) {
@@ -81,7 +81,8 @@ const send = harness();
   const production = harness();
   await production("/prod_report https://fixture.netcraft-test-domain.com/");
   await production("/prod_reason Alasan sintetis");
-  const callback = messages.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  await production("", { callback: messages.findLast(message => message.reply_markup).reply_markup.inline_keyboard[0][0].callback_data });
+  const callback = messages.findLast(message => message.reply_markup).reply_markup.inline_keyboard[0][0].callback_data;
   assert.equal(await production("", { callback, secret: "wrong" }), 403);
   const count = messages.length;
   await production("", { callback, type: "group" });

@@ -1,5 +1,7 @@
+import { gmailDirectory, gmailMenu, manageGmail, selectedEmail } from "./netcraft-gmail.js";
+
 const base = "https://report.netcraft.com/api/v3";
-const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|gmail)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const maxUrls = 1000;
 class ExampleDomainError extends Error {}
@@ -18,6 +20,8 @@ export function productionCommand(text) {
 
 export function productionCallback(data) {
   if (data === "netcraft:prod_status") return "/prod_status";
+  const gmail = /^netcraft:gmail:(list|pick|add|delete|default|back)(?::(\d{1,10}))?$/.exec(data);
+  if (gmail) return "/prod_gmail " + gmail[1] + (gmail[2] ? " " + gmail[2] : "");
   const match = /^netcraft:prod_confirm:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(data);
   return match ? "/prod_confirm " + match[1] : null;
 }
@@ -44,7 +48,7 @@ function parseUrls(argument) {
   return [...urls];
 }
 
-function preview(urls, reason, code) {
+function preview(urls, reason, code, email) {
   const messages = [];
   let page = "Draf Netcraft PRODUCTION · " + urls.length + " URL unik";
   for (const [index, url] of urls.entries()) {
@@ -56,12 +60,12 @@ function preview(urls, reason, code) {
     page += row;
   }
   messages.push(page);
-  return { messages, text: "Alasan untuk daftar URL:\n" + reason + (urls.length === 1
+  return { messages, text: "Alasan untuk daftar URL:\n" + reason + "\n\nGmail pelapor: " + email + (urls.length === 1
     ? "\n\nSetelah persetujuan eksternal, gunakan tombol atau /prod_confirm " + code
     : "\n\nPengiriman lebih dari satu URL masih terkunci."),
-    ...(urls.length === 1 && { markup: { inline_keyboard: [[{
+    markup: { inline_keyboard: [...(urls.length === 1 ? [[{
       text: "Konfirmasi Production", callback_data: "netcraft:prod_confirm:" + code
-    }]] } }) };
+    }]] : []), [{ text: "🔄 Ganti Gmail", callback_data: "netcraft:gmail:pick" }]] } };
 }
 
 export function productionUrl(url) {
@@ -80,8 +84,8 @@ export function productionUrl(url) {
   return url.href;
 }
 
-export async function approvalDigest({ url, reason }) {
-  const payload = JSON.stringify(["production-url-reason-v1", productionUrl(new URL(url)), reason.trim()]);
+export async function approvalDigest({ url, reason, email }) {
+  const payload = JSON.stringify(["production-url-reason-gmail-v1", productionUrl(new URL(url)), reason.trim(), email.trim().toLowerCase()]);
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
   return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
@@ -155,16 +159,25 @@ async function readReport(report) {
 
 export async function processProduction(storage, { adminId, command, argument }, env) {
   const key = "draft:" + adminId;
-  const email = env.NETCRAFT_PRODUCTION_REPORTER_EMAIL?.trim();
   // Only drafts using the current form can match a new external approval.
   const reviewed = command === "confirm" && await storage.get(key);
   const reviewedUrls = reviewed?.urls ?? (reviewed?.url ? [reviewed.url] : []);
-  const digest = reviewedUrls.length === 1 && reviewed?.code && [1, 2].includes(reviewed.form)
-    ? await approvalDigest({ url: reviewedUrls[0], reason: reviewed.reason }) : null;
+  const digest = reviewedUrls.length === 1 && reviewed?.code && reviewed.email
+    ? await approvalDigest({ url: reviewedUrls[0], reason: reviewed.reason, email: reviewed.email }) : null;
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
     const report = await txn.get("attempt");
     if (command === "status") return { lookup: true, report: report?.owner === adminId ? report : null };
+    if (command === "gmail") {
+      const [operation = "list", value = ""] = argument.trim().split(/\s+/, 2);
+      const directory = await gmailDirectory(txn, env);
+      const result = await manageGmail(txn, directory, adminId, operation || "list", value);
+      if (!result.picked || !value || !draft?.reason || ![1, 2].includes(draft.form) || report) return result;
+      const email = selectedEmail(directory, adminId);
+      const code = crypto.randomUUID();
+      await txn.put(key, { ...draft, email, code, gmailRevision: directory.revision ?? 0 });
+      return preview(draft.urls ?? [draft.url], draft.reason, code, email);
+    }
     if (report) return { text: "Satu percobaan Production sudah dicatat. Gunakan /prod_status." };
     if (command === "cancel") {
       if (!draft) return { text: "Belum ada draf Production." };
@@ -189,14 +202,19 @@ export async function processProduction(storage, { adminId, command, argument },
       if (!reason || reason.length > 1200) {
         return { text: "Tulis alasan faktual sepanjang 1–1200 karakter." };
       }
-      const code = crypto.randomUUID();
-      await txn.put(key, { ...draft, reason, code });
-      return preview(urls, reason, code);
+      await txn.put(key, { ...draft, reason, code: null, email: null });
+      const directory = await gmailDirectory(txn, env);
+      return manageGmail(txn, directory, adminId, "pick", "");
     }
     if (command !== "confirm") return { text: productionHelp };
     if (urls.length !== 1) return { text: "Pengiriman lebih dari satu URL masih terkunci." };
     if (!draft.code || draft.code !== argument) return { text: "Gunakan kode konfirmasi dari ringkasan draf terbaru." };
-    if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+    const directory = await gmailDirectory(txn, env);
+    const email = selectedEmail(directory, adminId);
+    const authorized = [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
+      .map(value => value?.trim().toLowerCase()).filter(Boolean);
+    if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || email !== draft.email || !authorized.includes(email) ||
+        draft.gmailRevision !== (directory.revision ?? 0) ||
         reviewed?.code !== draft.code || !digest || digest !== env.NETCRAFT_PRODUCTION_APPROVED_SHA256) {
       return { text: "Pengiriman Production masih terkunci. Persetujuan untuk draf dan email tersebut diperlukan." };
     }
@@ -204,12 +222,12 @@ export async function processProduction(storage, { adminId, command, argument },
     const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date().toISOString() };
     await txn.put("attempt", reserved);
     await txn.delete(key);
-    return { submit: { url: urls[0], reason: draft.reason }, reserved };
+    return { submit: { url: urls[0], reason: draft.reason, email }, reserved };
   });
   if (action.lookup) return readReport(action.report);
   if (!action.submit) return action;
 
-  const { url, reason } = action.submit;
+  const { url, reason, email } = action.submit;
   const result = await requestNetcraft("/report/urls", {
     email, urls: [{ url, reason }]
   });

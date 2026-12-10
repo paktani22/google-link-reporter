@@ -1,5 +1,6 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
 import { productionCallback, productionCommand, productionHelp, processProduction } from "./netcraft-production.js";
+import { gmailMenu } from "./netcraft-gmail.js";
 
 const JUDI_STRONG = [
   "judi online", "judi togel", "togel online",
@@ -442,13 +443,13 @@ async function handleMessage(message, env) {
     return;
   }
   if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await reply("GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan");
+    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
     return;
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await reply("Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
+    await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
       (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
-      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp : ""));
+      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp : ""), isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
     return;
   }
   if (text.startsWith("/")) {

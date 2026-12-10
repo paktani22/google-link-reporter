@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { approvalDigest, processProduction, productionCallback, productionCommand, productionUrl } from "../src/netcraft-production.js";
 
 const url = "https://fixture.example.netcraft-test.example-path.com/";
-const email = "reporter@example.com";
+const email = "reporter@gmail.com";
 const reason = "Synthetic description | line one\nLine two, exclusively for mocks";
 const uuid = "NetcraftProductionFixture_0123456789";
 const requests = [];
@@ -50,7 +50,7 @@ globalThis.fetch = async (target, init) => {
 const approved = {
   NETCRAFT_PRODUCTION_ENABLED: "true",
   NETCRAFT_PRODUCTION_REPORTER_EMAIL: email,
-  NETCRAFT_PRODUCTION_APPROVED_SHA256: await approvalDigest({ url, reason })
+  NETCRAFT_PRODUCTION_APPROVED_SHA256: await approvalDigest({ url, reason, email })
 };
 const make = (env = approved) => {
   const store = makeStore();
@@ -58,7 +58,8 @@ const make = (env = approved) => {
 };
 async function draft(run) {
   assert.match((await run("report", url)).text, /Draf Production dibuat/);
-  const result = await run("reason", reason);
+  await run("reason", reason);
+  const result = await run("gmail", "pick 0");
   assert.match(result.messages[0], /1 URL unik/);
   assert.ok(result.text.includes(reason));
   const code = result.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
@@ -86,13 +87,29 @@ assert.throws(() => productionUrl(new URL("https://example.com")));
 assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
 {
   const run = make();
+  const code = await draft(run);
+  assert.match((await run("gmail", "add alternate@gmail.com")).text, /alternate@gmail.com/);
+  assert.match((await run("confirm", code)).text, /terkunci/);
+  const changed = await run("gmail", "pick 1");
+  assert.match(changed.text, /Gmail pelapor: alternate@gmail.com/);
+  assert.match((await run("confirm", code)).text, /kode konfirmasi/);
+  const newCode = changed.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
+  assert.match((await run("confirm", newCode)).text, /terkunci/);
+  assert.match((await run("gmail", "default 1")).text, /⭐ alternate@gmail.com/);
+  assert.doesNotMatch((await run("gmail", "delete 1")).text, /alternate@gmail.com/);
+  assert.match((await run("gmail", "pick 1")).text, /tidak tersedia/);
+  assert.equal(requests.length, 0);
+}
+{
+  const run = make();
   const second = url + "another";
   assert.match((await run("report", url + "\r\n" + second + "\n" + url + "#duplicate")).text, /2 URL unik/);
   assert.match((await run("report", url + "\nhttps://localhost/")).text, /baris 2/);
-  const preview = await run("reason", reason);
+  await run("reason", reason);
+  const preview = await run("gmail", "pick 0");
   assert.deepEqual(preview.messages[0].split("\n").slice(1), ["1. " + url, "2. " + second]);
   assert.ok(preview.text.includes(reason));
-  assert.equal(preview.markup, undefined);
+  assert.equal(preview.markup.inline_keyboard[0][0].callback_data, "netcraft:gmail:pick");
   assert.match((await run("confirm", crypto.randomUUID())).text, /lebih dari satu URL masih terkunci/);
   assert.match((await run("cancel")).text, /dibatalkan/);
   assert.match((await run("reason", reason)).text, /Buat draf/);
@@ -103,7 +120,8 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
   const urls = Array.from({ length: 1001 }, (_, index) => url + index);
   assert.match((await run("report", urls.join("\n"))).text, /1.000 URL unik/);
   assert.match((await run("report", urls.slice(0, 1000).join("\n"))).text, /1000 URL unik/);
-  const preview = await run("reason", reason);
+  await run("reason", reason);
+  const preview = await run("gmail", "pick 0");
   assert.ok(preview.messages.length > 1);
   assert.ok(preview.messages.every(page => page.length <= 3900));
   assert.ok(preview.messages.at(-1).includes("1000. " + urls[999]));
@@ -137,7 +155,8 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
 {
   const run = make();
   const old = await draft(run);
-  const changed = await run("reason", "Changed factual reason");
+  await run("reason", "Changed factual reason");
+  const changed = await run("gmail", "pick 0");
   const code = changed.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
   assert.match((await run("confirm", old)).text, /kode konfirmasi/);
   assert.match((await run("confirm", code)).text, /terkunci/);
@@ -150,7 +169,7 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
   assert.equal(requests.filter(r => r.method === "POST").length, 1);
   const accepted = results.find(r => r.markup);
   assert.match(accepted.text, /UUID: NetcraftProductionFixture/);
-  assert.doesNotMatch(accepted.group, /NetcraftProductionFixture|reporter@example.com/);
+  assert.doesNotMatch(accepted.group, /NetcraftProductionFixture|reporter@gmail.com/);
   assert.equal(accepted.markup.inline_keyboard[0][0].url, "https://report.netcraft.com/api/v3/submission/" + uuid);
   assert.equal(accepted.markup.inline_keyboard[1][0].callback_data, "netcraft:prod_status");
   assert.match((await run("status", "", 13)).text, /Belum ada/);
