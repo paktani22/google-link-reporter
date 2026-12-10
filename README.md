@@ -67,9 +67,9 @@ Untuk verifikasi individual di kemudian hari, gunakan UUID pengajuan dari respon
 
 ## Tahap 3A · Production satu pengajuan
 
-Perintah Production di chat pribadi admin adalah `/prod_report <URL>`, `/prod_evidence kategori | alasan | bukti`, `/prod_confirm <kode>`, `/prod_cancel`, dan `/prod_status`. Sandbox tetap memakai perintah tanpa awalan `prod_`.
+Perintah Production di chat pribadi admin adalah `/prod_report <URL>`, `/prod_reason <alasan faktual>`, `/prod_confirm <kode>`, `/prod_cancel`, dan `/prod_status`. Formulir hanya meminta URL dan alasan. Sertakan fakta atau rujukan yang relevan di dalam alasan bila tersedia. Netcraft menerima alasan sebagai `urls[0].reason` dan email pelapor dari konfigurasi Worker. Sandbox tetap memakai perintah tanpa awalan `prod_`.
 
-Flag `NETCRAFT_PRODUCTION_ENABLED` bernilai `false` pada konfigurasi repositori. Atur email pelapor yang berizin sebagai Secret `NETCRAFT_PRODUCTION_REPORTER_EMAIL` dari pengaturan Worker. Setelah pengguna menyetujui URL, kategori, alasan, dan bukti, set Secret `NETCRAFT_PRODUCTION_APPROVED_SHA256` menggunakan hash yang dihasilkan `approvalDigest` untuk nilai draf yang sama. Aktivasi flag untuk deployment pengujian hanya dilakukan setelah persetujuan tersebut dan klarifikasi akses serta biaya.
+Flag `NETCRAFT_PRODUCTION_ENABLED` bernilai `false` pada konfigurasi repositori. Atur email pelapor yang berizin sebagai Secret `NETCRAFT_PRODUCTION_REPORTER_EMAIL` dari pengaturan Worker. Setelah pengguna menyetujui URL dan alasan faktual yang sama dengan ringkasan draf, set Secret `NETCRAFT_PRODUCTION_APPROVED_SHA256` menggunakan `approvalDigest({ url, reason })`. Hash dan kode dari formulir lama memerlukan draf dan persetujuan baru. Aktivasi flag untuk deployment pengujian hanya dilakukan setelah persetujuan tersebut dan klarifikasi akses, izin integrasi, biaya, dan persyaratan Netcraft.
 
 Durable Object mengunci satu percobaan sebelum memanggil Netcraft. Penolakan, timeout, dan respons yang meragukan menahan percobaan berikutnya. Chat pribadi admin menampilkan UUID dan tombol status, sementara grup menerima ringkasan tanpa UUID atau email. Penerimaan HTTP dan UUID dilaporkan terpisah dari kecocokan URL, klasifikasi URL, dan tindakan Netcraft.
 

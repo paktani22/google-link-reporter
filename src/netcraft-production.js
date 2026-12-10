@@ -1,6 +1,5 @@
 const base = "https://report.netcraft.com/api/v3";
-const productionCommands = /^\/prod_(report|evidence|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
-const categories = new Set(["phishing", "phishing kit", "malware", "scam", "fake shop", "web shell"]);
+const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const states = { processing: "Sedang diperiksa", "no threats": "Tidak ditemukan ancaman",
   unavailable: "URL tidak dapat diakses", malicious: "Terdeteksi berbahaya",
@@ -8,7 +7,7 @@ const states = { processing: "Sedang diperiksa", "no threats": "Tidak ditemukan 
 const takedowns = { "not injected": "Belum diteruskan", "not started": "Belum dimulai",
   "in progress": "Sedang berlangsung", resolved: "Selesai menurut Netcraft" };
 
-export const productionHelp = "Production admin: /prod_report <URL>, /prod_evidence kategori | alasan | bukti, /prod_confirm <kode>, /prod_cancel, /prod_status.";
+export const productionHelp = "Production admin: /prod_report <URL>, /prod_reason <alasan>, /prod_confirm <kode>, /prod_cancel, /prod_status.";
 
 export function productionCommand(text) {
   const match = productionCommands.exec(text);
@@ -17,8 +16,10 @@ export function productionCommand(text) {
 
 export function productionUrl(url) {
   const hostname = url.hostname.toLowerCase().replace(/\.+$/, "");
-  if (/(:|^\d+\.\d+\.\d+\.\d+$)/.test(hostname) ||
-      /(?:^|\.)(?:example\.(?:com|net|org)|invalid|test|localhost)$/.test(hostname)) {
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+      (url.port && !["80", "443"].includes(url.port)) || !hostname.includes(".") ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(hostname) ||
+      /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|test|localhost|local|internal)$/.test(hostname)) {
     throw new Error("Production requires a real public domain");
   }
   url.hostname = hostname;
@@ -26,8 +27,8 @@ export function productionUrl(url) {
   return url.href;
 }
 
-export async function approvalDigest({ url, category, reason, evidence }) {
-  const payload = JSON.stringify([url, category, reason, evidence]);
+export async function approvalDigest({ url, reason }) {
+  const payload = JSON.stringify(["production-url-reason-v1", productionUrl(new URL(url)), reason.trim()]);
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
   return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
@@ -101,9 +102,9 @@ async function readReport(report) {
 export async function processProduction(storage, { adminId, command, argument }, env) {
   const key = "draft:" + adminId;
   const email = env.NETCRAFT_PRODUCTION_REPORTER_EMAIL?.trim();
-  // The digest binds one externally approved URL, reason, evidence and category.
+  // Only drafts using the current form can match a new external approval.
   const reviewed = command === "confirm" && await storage.get(key);
-  const digest = reviewed?.code ? await approvalDigest(reviewed) : null;
+  const digest = reviewed?.form === 1 && reviewed.code ? await approvalDigest(reviewed) : null;
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
     const report = await txn.get("attempt");
@@ -115,21 +116,26 @@ export async function processProduction(storage, { adminId, command, argument },
       return { text: "Draf Production dibatalkan." };
     }
     if (command === "report") {
-      await txn.put(key, { url: argument });
-      return { text: "Draf Production dibuat. Gunakan /prod_evidence kategori | alasan | bukti." };
+      let url;
+      try { url = productionUrl(new URL(argument)); }
+      catch { return { text: "URL Production tidak valid. Gunakan URL HTTP atau HTTPS dengan domain publik." }; }
+      await txn.put(key, { url, form: 1 });
+      return { text: "Draf Production dibuat. Gunakan /prod_reason <alasan faktual>." };
     }
     if (!draft) return { text: "Buat draf dengan /prod_report." };
     if (command === "evidence") {
-      const parts = argument.split("|").map(value => value.trim());
-      const [category, reason, evidence] = parts;
-      if (parts.length !== 3 || !categories.has(category) || !reason || !evidence ||
-          reason.length > 1200 || evidence.length > 1600) {
-        return { text: "Gunakan kategori phishing, phishing kit, malware, scam, fake shop atau web shell, lalu alasan dan sumber bukti yang faktual." };
+      return { text: "Formulir diperbarui. Gunakan /prod_reason <alasan faktual>." };
+    }
+    if (draft.form !== 1) return { text: "Buat ulang draf dengan /prod_report untuk memakai formulir terbaru." };
+    if (command === "reason") {
+      const reason = argument.trim();
+      if (!reason || reason.length > 1200) {
+        return { text: "Tulis alasan faktual sepanjang 1–1200 karakter." };
       }
       const code = crypto.randomUUID();
-      await txn.put(key, { ...draft, category, reason, evidence, code });
+      await txn.put(key, { ...draft, reason, code });
       return { text: "Draf Netcraft PRODUCTION\nURL: " + draft.url
-        + "\nKategori: " + category + "\nAlasan: " + reason + "\nBukti: " + evidence
+        + "\nAlasan: " + reason
         + "\nKonfirmasi setelah persetujuan: /prod_confirm " + code };
     }
     if (!draft.code || draft.code !== argument) return { text: "Gunakan kode konfirmasi dari ringkasan draf terbaru." };
@@ -146,9 +152,9 @@ export async function processProduction(storage, { adminId, command, argument },
   if (action.lookup) return readReport(action.report);
   if (!action.submit) return action;
 
-  const { url, category, reason, evidence } = action.submit;
+  const { url, reason } = action.submit;
   const result = await requestNetcraft("/report/urls", {
-    email, urls: [{ url, reason: "Category: " + category + "\n" + reason + "\nEvidence: " + evidence }]
+    email, urls: [{ url, reason }]
   });
   const uuid = result.data?.uuid;
   const received = result.status === 200 && isReceipt(uuid);

@@ -3,9 +3,7 @@ import { approvalDigest, processProduction, productionCommand, productionUrl } f
 
 const url = "https://fixture.example.netcraft-test.example-path.com/";
 const email = "reporter@example.com";
-const category = "phishing";
-const reason = "Synthetic description used exclusively in mocked requests";
-const evidence = "Synthetic evidence used exclusively in mocked requests";
+const reason = "Synthetic description | line one\nLine two, exclusively for mocks";
 const uuid = "NetcraftProductionFixture_0123456789";
 const requests = [];
 let mode = "success";
@@ -34,8 +32,7 @@ globalThis.fetch = async (target, init) => {
   if (init.method === "POST") {
     assert.equal(endpoint.pathname, "/api/v3/report/urls");
     const body = JSON.parse(init.body);
-    assert.equal(body.email, email);
-    assert.deepEqual(body.urls, [{ url, reason: "Category: " + category + "\n" + reason + "\nEvidence: " + evidence }]);
+    assert.deepEqual(body, { email, urls: [{ url, reason }] });
     if (mode === "timeout") throw new DOMException("mock timeout", "TimeoutError");
     if (mode === "redirect") return new Response(null, { status: 307, headers: { Location: "https://other.example.net/" } });
     if (mode === "sample") return Response.json({ uuid: "a".repeat(32) });
@@ -53,7 +50,7 @@ globalThis.fetch = async (target, init) => {
 const approved = {
   NETCRAFT_PRODUCTION_ENABLED: "true",
   NETCRAFT_PRODUCTION_REPORTER_EMAIL: email,
-  NETCRAFT_PRODUCTION_APPROVED_SHA256: await approvalDigest({ url, category, reason, evidence })
+  NETCRAFT_PRODUCTION_APPROVED_SHA256: await approvalDigest({ url, reason })
 };
 const make = (env = approved) => {
   const store = makeStore();
@@ -61,12 +58,31 @@ const make = (env = approved) => {
 };
 async function draft(run) {
   assert.match((await run("report", url)).text, /Draf Production dibuat/);
-  return (await run("evidence", [category, reason, evidence].join(" | "))).text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
+  return (await run("reason", reason)).text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
 }
 
 assert.equal(productionCommand("/status"), null);
 assert.deepEqual(productionCommand("/prod_status"), { command: "status", argument: "" });
+assert.deepEqual(productionCommand("/prod_reason " + reason), { command: "reason", argument: reason });
 assert.throws(() => productionUrl(new URL("https://example.com")));
+{
+  const run = make();
+  for (const invalid of ["http://127.0.0.1", "https://service.internal", "ftp://valid-domain.com",
+    "https://user:pass@valid-domain.com", "https://valid-domain.com:8080", "https://[::1]"]) {
+    assert.match((await run("report", invalid)).text, /tidak valid/);
+  }
+  assert.match((await run("report", url)).text, /\/prod_reason/);
+  assert.match((await run("reason", "  ")).text, /1–1200/);
+  assert.match((await run("evidence", "old format")).text, /\/prod_reason/);
+  assert.equal(requests.length, 0);
+}
+{
+  const store = makeStore();
+  await store.put("draft:11", { url, reason, code: "old-code", category: "phishing", evidence: "old evidence" });
+  const legacy = await processProduction(store, { command: "confirm", argument: "old-code", adminId: 11 }, approved);
+  assert.match(legacy.text, /Buat ulang draf/);
+  assert.equal(requests.length, 0);
+}
 {
   const run = make({ ...approved, NETCRAFT_PRODUCTION_ENABLED: "false" });
   const code = await draft(run);
@@ -77,7 +93,7 @@ assert.throws(() => productionUrl(new URL("https://example.com")));
 {
   const run = make();
   const old = await draft(run);
-  const changed = await run("evidence", [category, "Changed evidence narrative", evidence].join(" | "));
+  const changed = await run("reason", "Changed factual reason");
   const code = changed.text.match(/\/prod_confirm ([a-f0-9-]+)/)[1];
   assert.match((await run("confirm", old)).text, /kode konfirmasi/);
   assert.match((await run("confirm", code)).text, /terkunci/);
