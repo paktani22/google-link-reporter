@@ -38,12 +38,12 @@ Cloudflare membatasi rollback ke sebelum migrasi Durable Object. Pertahankan bin
 
 ## Tahap 2 · Netcraft Sandbox
 
-Kode Tahap 1 tersimpan sebagai commit `00ca290` dan tag `stage-1-recovery`. Kandidat Tahap 2 dapat diuji dengan `node test/netcraft.mjs`. Untuk lingkungan uji terisolasi, gunakan `NETCRAFT_SANDBOX_ENABLED=true` dan set `NETCRAFT_ADMIN_IDS` ke daftar ID pengguna Telegram numerik yang dipisahkan koma. Perintah Sandbox hanya berlaku di chat pribadi.
+Kode Tahap 1 tersimpan sebagai commit `00ca290` dan tag `stage-1-recovery`. Jalankan `node test/netcraft.mjs` untuk menguji Tahap 2. `wrangler.toml` menetapkan `NETCRAFT_SANDBOX_ENABLED` agar build GitHub dan deploy manual sama-sama mengaktifkan Sandbox. Simpan `NETCRAFT_ADMIN_IDS` sebagai Cloudflare Secret berisi daftar ID pengguna Telegram numerik yang dipisahkan koma. Perintah Sandbox hanya berlaku di chat pribadi.
 
 1. Buat draf dengan `/report https://example.com`.
 2. Isi keterangan faktual dengan `/reason <keterangan uji>`. Bot menampilkan draf dan kode konfirmasi.
 3. Jalankan `/confirm <kode>` untuk mengirim pengujian, atau `/cancel` untuk membatalkan draf.
-4. Gunakan `/status` untuk memeriksa pengajuan terakhir. Bot menampilkan UUID pada konfirmasi dan status di chat pribadi admin. Pemrosesan oleh Netcraft dapat menyusul. Ringkasan grup tidak memuat UUID.
+4. Gunakan `/status` untuk membaca respons Sandbox. Bot memberi label **status contoh** untuk UUID yang seluruhnya berisi 32 huruf `a`. Respons Sandbox tidak membuktikan pemrosesan URL secara individual. UUID hanya ditampilkan di chat pribadi admin.
 
 Klien hanya mengirim ke `POST /api/v3/test/report/urls` dan membaca `GET /api/v3/test/submission/{uuid}`. Uji dengan email contoh dan tanpa API key atau screenshot menghasilkan HTTP 200 untuk kedua operasi. Email dan daftar URL diwajibkan skema. Keterangan dan screenshot opsional. Netcraft mendokumentasikan maksimum 1.000 URL per pengajuan serta HTTP 429, sementara angka batas waktu dan tarif tidak tercantum dalam spesifikasi yang diperiksa. Lihat [OpenAPI resmi](https://report.netcraft.com/api/v3/api.json) dan [FAQ Netcraft](https://report.netcraft.com/faqs).
 
@@ -56,3 +56,11 @@ Runtime Cloudflare proyek menolak `redirect: "error"` sebelum permintaan dikirim
 Deployment Tahap 2 yang disetujui memakai Worker versi `4d8c63da-be08-4d37-89c7-35087d066dfd`. Untuk kembali ke Tahap 1 yang sudah diverifikasi, gunakan `npx wrangler rollback 50f7eba1-202d-4850-be52-9afbaa678b88 --name google-link-reporter`.
 
 Pada 10 Desember 2026, pengujian dari akun admin dengan `https://example.com/netcraft-sandbox-verify` mengonfirmasi UUID yang sama pada konfirmasi dan `/status`, status `processing`, dan tepat satu ringkasan di grup. Kedua URL dari percobaan sebelumnya tetap diblokir dari pengajuan ulang.
+
+Pemeriksaan lanjutan menemukan bahwa Sandbox mengembalikan JSON identik untuk UUID contoh dan UUID sintetis pembanding. Daftar hasil Sandbox juga tidak memuat URL yang dikirim. Pengujian tersebut membuktikan koneksi dan alur bot saja.
+
+### Referensi Production API
+
+OpenAPI untuk pelaporan URL mewajibkan `email` dan `urls`, mendokumentasikan respons 401/403, dan tidak menetapkan skema API key umum. Isi `source` hanya jika Netcraft menerbitkan UUID sumber. Batas yang tercantum adalah 1.000 URL per pengajuan dan HTTP 429 ketika laju permintaan dibatasi. Tarif dan angka batas per periode perlu dikonfirmasi dengan Netcraft. Lihat [OpenAPI Netcraft](https://report.netcraft.com/api/v3/api.json) dan [halaman harga Netcraft](https://www.netcraft.com/get-pricing).
+
+Untuk verifikasi individual di kemudian hari, gunakan UUID pengajuan dari respons production, baca `GET /api/v3/submission/{uuid}`, lalu cocokkan URL yang dilaporkan dengan catatan dan `url_state` dari `GET /api/v3/submission/{uuid}/urls`. Periksa pagination bila ada beberapa URL. Endpoint `POST /api/v3/submission/{uuid}/url_uuids` mendokumentasikan cara mendapatkan UUID untuk URL tertentu setelah pemrosesan. Simpan UUID pengajuan secara privat karena tautan hasil dapat dibuka oleh siapa pun yang memilikinya. [OpenAPI Netcraft](https://report.netcraft.com/api/v3/api.json) · [FAQ Netcraft](https://report.netcraft.com/faqs)

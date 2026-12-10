@@ -2,9 +2,11 @@ const sandbox = "https://report.netcraft.com/api/v3/test";
 const testUrl = "https://example.com/";
 const recheckUrl = "https://example.com/netcraft-sandbox-retest";
 const verificationUrl = "https://example.com/netcraft-sandbox-verify";
-const allowedUrls = new Set([testUrl, recheckUrl, verificationUrl]);
+const configCheckUrl = "https://example.com/netcraft-sandbox-config-check";
+const allowedUrls = new Set([testUrl, recheckUrl, verificationUrl, configCheckUrl]);
 const hour = 60 * 60 * 1000;
 const uuidPattern = /^[A-Za-z0-9_-]{16,128}$/;
+const sampleUuid = "a".repeat(32);
 
 export const netcraftHelp =
   "Sandbox admin: /report https://example.com, /reason <keterangan uji>, /confirm <kode>, /status, /cancel.";
@@ -67,7 +69,7 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
         { text: { draft: "Status Sandbox: draf.", sending: "Status Sandbox: permintaan sedang dikirim atau belum terkonfirmasi.",
           failed: "Status Sandbox: pengujian gagal.", unknown: "Status Sandbox: hasil pengiriman belum terkonfirmasi." }[draft.state] };
     }
-    if (draft.state !== "draft") return { text: "Pengajuan ini sudah diproses. Gunakan /status." };
+    if (draft.state !== "draft") return { text: "Permintaan ini sudah dicatat. Gunakan /status." };
     if (command === "reason") {
       if (!argument || argument.length > 1000) return { text: "Masukkan keterangan uji faktual sepanjang 1–1000 karakter." };
       const code = crypto.randomUUID();
@@ -81,7 +83,7 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
     if ((draft.url === testUrl && await txn.get("nextSubmission")) || (guard && !guard.retryAfter)) {
       return { text: "Pengajuan sebelumnya belum terkonfirmasi. Pengiriman ulang URL ini diblokir sampai statusnya dapat dipastikan." };
     }
-    if (guard?.retryAfter > now) return { text: "URL ini baru saja diproses. Gunakan /status atau coba lagi setelah satu jam." };
+    if (guard?.retryAfter > now) return { text: "Permintaan Sandbox untuk URL ini baru saja dikirim. Gunakan /status atau coba lagi setelah satu jam." };
     await txn.put(guardKey, { code: draft.code });
     await txn.put(key, { state: "sending", code: draft.code, expires: now + hour });
     return { submit: draft, guardKey };
@@ -92,7 +94,9 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
     const state = result.data?.pending === 1 ? "pending" : result.data?.state;
     const states = ["pending", "processing", "no threats", "suspicious", "malicious"];
     if (result.status === 200 && states.includes(state)) {
-      return { text: "Status Netcraft Sandbox: " + state + ".\nUUID: " + action.lookup };
+      const kind = action.lookup === sampleUuid ? "Status contoh Sandbox: " : "Status yang dilaporkan Sandbox: ";
+      return { text: kind + state + ".\nUUID: " + action.lookup +
+        "\nRespons Sandbox tidak memverifikasi pemrosesan URL secara individual." };
     }
     return { text: sandboxFailure(result.status, "Status Sandbox belum dapat diverifikasi") };
   }
@@ -117,8 +121,11 @@ export async function processNetcraft(storage, { adminId, command, argument }) {
     }
   });
   if (!accepted) return { text: sandboxFailure(result.status, "Pengajuan Sandbox belum terkonfirmasi"), group: "NETCRAFT SANDBOX\nPengajuan uji " + action.submit.url + " belum terkonfirmasi." };
-  return { text: "Netcraft Sandbox mengonfirmasi pengajuan uji.\nUUID: " + uuid + "\nGunakan /status untuk memeriksa hasil pemrosesan.",
-    group: "NETCRAFT SANDBOX\nPengajuan uji " + action.submit.url + " terkonfirmasi. Tidak ada laporan resmi." };
+  const response = uuid === sampleUuid ? "Netcraft mengembalikan UUID contoh Sandbox." : "Netcraft mengembalikan UUID Sandbox.";
+  return {
+    text: response + "\nUUID: " + uuid + "\nGunakan /status untuk membaca respons Sandbox. Pemrosesan URL belum diverifikasi.",
+    group: "NETCRAFT SANDBOX\n" + action.submit.url + "\n" + response + " Pemrosesan URL belum diverifikasi. Tidak ada laporan resmi."
+  };
 }
 
 function sandboxFailure(status, description) {

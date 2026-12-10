@@ -2,6 +2,9 @@ name = "google-link-reporter"
 main = "src/index.js"
 compatibility_date = "2026-11-20"
 
+[vars]
+NETCRAFT_SANDBOX_ENABLED = "true"
+
 [[durable_objects.bindings]]
 name = "TELEGRAM_UPDATES"
 class_name = "TelegramUpdate"
