@@ -35,7 +35,8 @@ function harness(enabled = true) {
   const env = {
     NETCRAFT_SANDBOX_ENABLED: String(enabled), NETCRAFT_ADMIN_IDS: "11, 13",
     TELEGRAM_WEBHOOK_SECRET: "test", TELEGRAM_BOT_TOKEN: "mock",
-    TELEGRAM_CHAT_ID: -99, GOOGLE_SAFE_BROWSING_KEY: "mock", NETCRAFT_PRODUCTION_GMAIL_SEED: "reporter@gmail.com",
+    TELEGRAM_CHAT_ID: -99, GOOGLE_SAFE_BROWSING_KEY: "mock", NETCRAFT_PRODUCTION_REPORTER_EMAIL: "reporter@gmail.com",
+    BRAND_PROTECTION_ENABLED: "true",
     TELEGRAM_UPDATES: {
       idFromName: name => name,
       get(name) {
@@ -77,6 +78,20 @@ async function draft(send) {
 }
 
 const send = harness();
+await send("/brand_list");
+assert.match(last(), /DEWA88, KAYABET99, DEWALANGIT, INDOTOTO, DEWATOTO, MJTOTO, RAJA88/);
+await send("/brand_allow DEWA88 official.reporter-fixture.com https://www.iana.org/domains", { user: 12 });
+assert.match(last(), /tersedia untuk admin/);
+await send("/brand_allow DEWA88 official.reporter-fixture.com https://www.iana.org/domains");
+assert.match(last(), /disimpan/);
+for (const provider of ["prod", "crdf", "spamhaus"]) {
+  await send("/" + provider + "_report https://sub.official.reporter-fixture.com/");
+  assert.match(last(), /domain resmi/);
+  await send("/" + provider + "_report https://dewa88.reporter-fixture.com/");
+  assert.match(last(), /belum ditinjau/);
+}
+await send("/brand_revoke official.reporter-fixture.com");
+assert.match(last(), /disimpan/);
 await send("/menu");
 assert.match(last(), /Spamhaus: menunggu verifikasi Production/);
 assert.ok(messages.at(-1).reply_markup.inline_keyboard.flat().some(button => button.text === "Kuota CRDF"));
@@ -111,6 +126,15 @@ assert.ok(messages.slice(-2).some(message => /Belum ada pengajuan CRDF/.test(mes
   assert.ok(messages.slice(beforeConfirm).some(message => /Production masih terkunci/.test(message.text)));
   await production("/prod_cancel");
   assert.match(last(), /dibatalkan/);
+  await production("/prod_report https://fixture.netcraft-test-domain.com/new");
+  await production("Alasan usang", { replyTo: { text: prompt.text,
+    from: { username: "GoogleLinkReporter2026_bot", is_bot: true } } });
+  assert.match(last(), /draf lama/);
+  await production("Alasan sintetis tanpa fitur balas");
+  assert.match(last(), /Pilih Gmail/);
+  await production("/prod_cancel");
+  await production("Teks di luar draf");
+  assert.match(last(), /URL tidak valid/);
 }
 assert.equal(await send("/report https://example.com", { secret: "wrong" }), 403);
 await send("/report https://example.com", { user: 12 });

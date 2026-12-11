@@ -1,4 +1,5 @@
-import { gmailDirectory, gmailMenu, manageGmail, selectedEmail } from "./netcraft-gmail.js";
+import { authorizedGmail, gmailDirectory, gmailMenu, manageGmail, selectedEmail } from "./netcraft-gmail.js";
+import { brandHold } from "./brand-protection.js";
 
 const reportOrigin = "https://report.netcraft.com";
 const base = reportOrigin + "/api/v3";
@@ -13,8 +14,8 @@ const takedowns = { "not injected": "Belum diteruskan", "not started": "Belum di
   "in progress": "Sedang berlangsung", resolved: "Selesai menurut Netcraft" };
 
 export const productionHelp = "Production admin: /prod_report <URL> (satu URL per baris), /prod_reason <alasan>, /prod_confirm <kode>, /prod_cancel, /prod_status. Draf multi-URL dapat ditinjau, pengiriman saat ini dibatasi satu URL.";
-const reasonPrompt = "Balas pesan ini dengan alasan faktual untuk draf Production.";
-const reasonPromptPattern = /^Draf Production dibuat untuk \d+ URL unik\.\nBalas pesan ini dengan alasan faktual untuk draf Production\.$/;
+const reasonPrompt = "Balas pesan ini atau kirim teks biasa berisi alasan faktual.";
+const reasonPromptPattern = /^Draf Production dibuat untuk \d+ URL unik\.\nBalas pesan ini atau kirim teks biasa berisi alasan faktual\.\nDraf: ([a-f0-9-]{36})$/;
 
 export function productionCommand(text) {
   const match = productionCommands.exec(text);
@@ -23,12 +24,16 @@ export function productionCommand(text) {
 
 export function productionReasonReply(message) {
   const original = message.reply_to_message;
-  return original?.from?.is_bot === true && original.from.username?.toLowerCase() === "googlelinkreporter2026_bot" &&
-    reasonPromptPattern.test(original.text) && !message.text.trimStart().startsWith("/")
-    ? { command: "reason", argument: message.text.trim() } : null;
+  if (original?.from?.is_bot !== true || original.from.username?.toLowerCase() !== "googlelinkreporter2026_bot") return null;
+  const reference = reasonPromptPattern.exec(original.text)?.[1] ??
+    (/^Draf Production dibuat untuk \d+ URL unik\.\nBalas pesan ini dengan alasan faktual untuk draf Production\.$/.test(original.text)
+      ? "legacy" : null);
+  return reference && !message.text.trimStart().startsWith("/")
+    ? { command: "reason-reply", argument: message.text.trim(), reference } : null;
 }
 
 export function productionCallback(data) {
+  if (data === "netcraft:gmail:back") return "/menu";
   if (data === "netcraft:prod_status") return "/prod_status";
   if (data === "netcraft:prod_history") return "/prod_history";
   if (data === "netcraft:prod_cancel") return "/prod_cancel";
@@ -136,11 +141,6 @@ function validOperationalApproval(env, digest, target, now) {
   }
 }
 
-function authorizedGmail(env, email) {
-  return [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
-    .some(value => email && value?.trim().toLowerCase() === email);
-}
-
 async function requestNetcraft(path, body) {
   try {
     const response = await fetch(base + path, {
@@ -212,7 +212,7 @@ async function readReport(report) {
     markup: reportButtons(report.uuid) };
 }
 
-export async function processProduction(storage, { adminId, command, argument }, env) {
+export async function processProduction(storage, { adminId, command, argument, reference }, env) {
   const key = "draft:" + adminId;
   // Only drafts using the current form can match a new external approval.
   const reviewed = command === "confirm" && await storage.get(key);
@@ -225,6 +225,10 @@ export async function processProduction(storage, { adminId, command, argument },
     const draft = await txn.get(key);
     const legacy = await txn.get("attempt");
     const report = operational ? null : legacy;
+    if (command === "reason-text" && (!draft || ![1, 2].includes(draft.form) || draft.reason || report)) return { ignored: true };
+    if (command === "reason-reply" && draft?.reference !== reference) {
+      return { text: "Pesan ini merujuk ke draf lama. Gunakan draf terbaru atau /prod_reason." };
+    }
     if (command === "status") {
       const latest = argument ? await txn.get("receipt:" + argument) : await txn.get("latest:" + adminId);
       const selected = latest ?? (!argument || legacy?.uuid === argument ? legacy : null);
@@ -242,7 +246,7 @@ export async function processProduction(storage, { adminId, command, argument },
     if (command === "gmail") {
       const [operation = "list", value = ""] = argument.trim().split(/\s+/, 2);
       const directory = await gmailDirectory(txn, env);
-      const result = await manageGmail(txn, directory, adminId, operation || "list", value);
+      const result = await manageGmail(txn, directory, adminId, operation || "list", value, env);
       if (!result.picked || !value || !draft?.reason || ![1, 2].includes(draft.form) || report) return result;
       const email = selectedEmail(directory, adminId);
       const code = crypto.randomUUID();
@@ -262,8 +266,11 @@ export async function processProduction(storage, { adminId, command, argument },
       let urls;
       try { urls = parseUrls(argument); }
       catch (error) { return { text: error.message }; }
-      await txn.put(key, { urls, form: 2 });
-      return { text: "Draf Production dibuat untuk " + urls.length + " URL unik.\n" + reasonPrompt,
+      const reference = crypto.randomUUID();
+      const hold = await brandHold(env, adminId, urls);
+      if (hold) return { text: hold };
+      await txn.put(key, { urls, form: 2, reference });
+      return { text: "Draf Production dibuat untuk " + urls.length + " URL unik.\n" + reasonPrompt + "\nDraf: " + reference,
         markup: { force_reply: true, input_field_placeholder: "Alasan faktual" } };
     }
     if (!draft) return { text: "Buat draf dengan /prod_report." };
@@ -280,14 +287,14 @@ export async function processProduction(storage, { adminId, command, argument },
       await txn.put(key, { ...draft, evidence, code });
       return preview(urls, draft.reason, code, draft.email, evidence, telegramApproval);
     }
-    if (command === "reason") {
+    if (["reason", "reason-text", "reason-reply"].includes(command)) {
       const reason = argument.replace(/^(?:\/prod_reason(?:@GoogleLinkReporter2026_bot)?(?:\s+|$))+/i, "").trim();
       if (!reason || reason.length > 1200) {
         return { text: "Tulis alasan faktual sepanjang 1–1200 karakter." };
       }
       await txn.put(key, { ...draft, reason, code: null, email: null, evidence: null });
       const directory = await gmailDirectory(txn, env);
-      return manageGmail(txn, directory, adminId, "pick", "");
+      return manageGmail(txn, directory, adminId, "pick", "", env);
     }
     if (command !== "confirm") return { text: productionHelp };
     if (urls.length !== 1) return { text: "Pengiriman lebih dari satu URL masih terkunci." };
@@ -303,6 +310,8 @@ export async function processProduction(storage, { adminId, command, argument },
         reviewed?.code !== draft.code || !approved) {
       return { text: "Pengiriman Production masih terkunci. Persetujuan untuk draf dan email tersebut diperlukan." };
     }
+    const hold = await brandHold(env, adminId, urls);
+    if (hold) return { text: hold };
     const attemptKey = operational ? "operational-url:" + urls[0] : "attempt";
     if (operational) {
       if (legacy?.url === urls[0] || await txn.get(attemptKey)) {

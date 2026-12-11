@@ -1,4 +1,5 @@
 import { currentEvidence, evidenceSource, productionUrl } from "./netcraft-production.js";
+import { brandHold } from "./brand-protection.js";
 
 const base = "https://submit.spamhaus.org/portal/api/v1";
 const commands = /^\/spamhaus_(report|reason|evidence|confirm|cancel|status|history)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
@@ -114,6 +115,8 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
         url = productionUrl(new URL(argument));
         if (url.length > 1200) throw new Error();
       } catch { return { text: "Masukkan satu URL HTTP(S) publik untuk Spamhaus." }; }
+      const hold = await brandHold(env, adminId, [url]);
+      if (hold) return { text: hold };
       await txn.put(draftKey, { url });
       return { text: "Draf dibuat. Gunakan /spamhaus_reason dengan alasan phishing yang faktual." };
     }
@@ -154,6 +157,8 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
         !(telegramApproval ? currentEvidence(draft.evidence, [draft.url], now) :
           externalApproval(env, digest, draft.url, now))) return { text: "Pengiriman Spamhaus masih terkunci." };
     if ((await txn.get("backoff") ?? 0) > now) return { text: "Jeda permintaan Spamhaus masih berlaku." };
+    const hold = await brandHold(env, adminId, [draft.url]);
+    if (hold) return { text: hold };
     const receipt = { url: draft.url, http: 0, at: new Date(now).toISOString(),
       ...(telegramApproval && { evidence: draft.evidence, owner: adminId }) };
     await txn.put(attemptKey, receipt);

@@ -14,6 +14,18 @@ const bindings = {
   SPAMHAUS_PRODUCTION_ENABLED: "true", SPAMHAUS_API_KEY: "mock-spamhaus"
 };
 const attempts = [];
+let brandBlock = false;
+bindings.BRAND_PROTECTION_ENABLED = "true";
+bindings.TELEGRAM_UPDATES = {
+  idFromName: value => value,
+  get: () => ({
+    fetch: async (_, { body }) => {
+      const request = JSON.parse(body);
+      assert.equal(request.argument[0], url);
+      return Response.json(brandBlock ? { text: "Target kini masuk allowlist." } : {});
+    }
+  })
+};
 globalThis.fetch = async (target, init) => {
   assert.equal(init.method, "POST");
   attempts.push({ host: new URL(target).hostname, payload: JSON.parse(init.body) });
@@ -60,6 +72,9 @@ for (const [process, revise, prepare, receipt] of [
   await run("evidence", evidence);
   draft = data.get("draft:1");
   await run("confirm", draft.code, 2);
+  brandBlock = true;
+  assert.match((await run("confirm", draft.code)).text, /masuk allowlist/);
+  brandBlock = false;
   assert.equal(attempts.length, before);
   assert.match((await run("confirm", draft.code)).text, receipt);
   await run("confirm", draft.code);

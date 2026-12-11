@@ -80,3 +80,13 @@ Gmail hanya digunakan untuk Netcraft. Buka **Daftar Gmail** atau `/prod_gmail` u
 Netcraft dibatasi satu URL per pengiriman dan 50 percobaan per jam bergulir. CRDF mendukung sampai 250 URL unik dan menerapkan batas lokal dua permintaan per menit serta 200 per hari. Bulk CRDF diuji secara lokal dan belum diverifikasi LIVE. Spamhaus menerima satu URL per pengiriman dan menghormati `Retry-After`. Kuota numerik Spamhaus belum dikonfirmasi. Ketiga layanan mencadangkan URL sebelum POST dan menahan percobaan ulang jika penerimaan tidak pasti. Status penerimaan dan klasifikasi atau listing ditampilkan terpisah.
 
 Mode operasional menggunakan `TELEGRAM_DRAFT_APPROVAL_ENABLED` dan flag Production per layanan. Jika perlu menghentikan pengiriman, nonaktifkan flag Production layanan terkait. Versi rollback sebelum aktivasi adalah Worker `978a0836-d1db-47be-95b3-42f9307c9655`. Rollback kode tidak menghapus catatan Durable Object atau membuka blokir percobaan lama. Jalankan seluruh file `test/*.mjs` dengan Node.js. Suite menggunakan respons API tiruan.
+
+### Alasan, izin Gmail, dan perlindungan domain
+
+Setelah `/prod_report`, kirim alasan sebagai teks biasa ketika draf menunggu alasan, balas langsung pada pesan draf terbaru, atau gunakan `/prod_reason`. Kiriman yang hanya berisi URL mengikuti pemeriksaan URL biasa. Untuk mengubah alasan yang sudah terisi, balas pesan draf terbaru atau gunakan `/prod_reason`. Bot memperbarui konfirmasi ketika isi draf berubah.
+
+Daftar Gmail membedakan alamat terdaftar dari alamat yang dapat mengirim. Setelah pemilik memberi izin, operator menambahkan alamat ke Secret `NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED` melalui Cloudflare. Daftar ini terpisah dari penyimpanan kontak Telegram. Pemilihan dan default hanya tersedia untuk alamat berizin.
+
+Dari `/menu`, buka **Daftar Nama Situs** atau **Perlindungan Domain Resmi**. Daftar awal berisi DEWA88, KAYABET99, DEWALANGIT, INDOTOTO, DEWATOTO, MJTOTO, dan RAJA88. Untuk mengisi daftar domain resmi, verifikasi kepemilikan melalui bukti yang dapat diperiksa sebelum menjalankan `/brand_allow <nama> <domain> <URL bukti HTTPS>`. Daftar domain resmi mulai kosong. Admin dapat mencatat satu hasil peninjauan kepemilikan nonresmi dengan `/brand_review <URL target> <URL bukti HTTPS>`. Peninjauan berlaku satu jam dan tetap memerlukan bukti ancaman terpisah sebelum pengiriman.
+
+Ketiga penyedia menahan draf dan konfirmasi untuk domain resmi serta subdomainnya. Nama yang ditemukan pada hostname tanpa tinjauan kepemilikan juga ditahan. Pemeriksaan ini memakai kemiripan literal untuk menentukan kebutuhan tinjauan. Penilaian kepemilikan dan klasifikasi phishing memerlukan bukti independen. Pemeriksaan keamanan URL biasa tetap tersedia.

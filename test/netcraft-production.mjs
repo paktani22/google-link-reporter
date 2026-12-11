@@ -90,6 +90,13 @@ assert.throws(() => productionUrl(new URL("https://example.com")));
 assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
 {
   const run = make();
+  assert.match((await run("gmail", "add alternate@gmail.com")).text, /Belum diizinkan/);
+  assert.match((await run("gmail", "pick 1")).text, /belum diizinkan/);
+  assert.match((await run("gmail", "default 1")).text, /belum diizinkan/);
+  assert.equal((await run("gmail", "pick")).markup.inline_keyboard.length, 2);
+}
+{
+  const run = make({ ...approved, NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED: "alternate@gmail.com" });
   const code = await draft(run);
   assert.match((await run("gmail", "add alternate@gmail.com")).text, /alternate@gmail.com/);
   assert.match((await run("confirm", code)).text, /terkunci/);

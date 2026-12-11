@@ -1,4 +1,5 @@
 import { currentEvidence, evidenceSource, productionUrl } from "./netcraft-production.js";
+import { brandHold } from "./brand-protection.js";
 
 const base = "https://threatcenter.crdf.fr/api/v2/submissions";
 const commands = /^\/crdf_(report|add|evidence|confirm|cancel|status|history|quota)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
@@ -192,6 +193,8 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       }
       if (!argument.trim() || !urls.size) return { text: "Masukkan minimal satu URL HTTP(S) publik." };
       const code = crypto.randomUUID();
+      const hold = await brandHold(env, adminId, [...urls]);
+      if (hold) return { text: hold };
       await txn.put(draftKey, { urls: [...urls], code });
       return draftPreview([...urls], code, telegramApproval);
     }
@@ -217,6 +220,8 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
           externallyApproved(env, approvedDigest, approvedUrls, Date.now()))) {
       return { text: "Pengiriman CRDF masih terkunci." };
     }
+    const hold = await brandHold(env, adminId, approvedUrls);
+    if (hold) return { text: hold };
     const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString(),
       ...(telegramApproval && { evidence: draft.evidence, owner: adminId }) };
     await txn.put(id, attempt);

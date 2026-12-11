@@ -4,21 +4,32 @@ const keyboard = rows => ({ inline_keyboard: rows });
 const button = (text, action) => ({ text, callback_data: "netcraft:gmail:" + action });
 export const gmailMenu = keyboard([[button("📧 Daftar Gmail", "list")]]);
 
+export function authorizedGmail(env, email) {
+  return [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
+    .some(value => email && value?.trim().toLowerCase() === email);
+}
+
 export async function gmailDirectory(storage, env) {
   const saved = await storage.get(key);
-  if (saved) return saved;
   const configured = (env.NETCRAFT_PRODUCTION_GMAIL_SEED ?? env.NETCRAFT_PRODUCTION_REPORTER_EMAIL ?? "").split(",");
   const addresses = [...new Set(configured.map(value => value.trim().toLowerCase()).filter(value => emailPattern.test(value)))].slice(0, 20);
-  const entries = addresses.map((email, index) => ({ id: String(index), email }));
-  return { entries, selections: {}, nextId: entries.length, revision: 0,
-    defaultId: entries.find(entry => entry.email === env.NETCRAFT_PRODUCTION_REPORTER_EMAIL?.trim().toLowerCase())?.id ?? entries[0]?.id };
+  const entries = saved?.entries ?? addresses.map((email, index) => ({ id: String(index), email }));
+  const directory = saved ?? { entries, selections: {}, nextId: entries.length, revision: 0 };
+  const eligible = entries.filter(entry => authorizedGmail(env, entry.email));
+  if (!eligible.some(entry => entry.id === directory.defaultId)) {
+    directory.defaultId = eligible.find(entry => entry.email === env.NETCRAFT_PRODUCTION_REPORTER_EMAIL?.trim().toLowerCase())?.id ??
+      eligible[0]?.id;
+  }
+  directory.selections = Object.fromEntries(Object.entries(directory.selections)
+    .filter(([, id]) => eligible.some(entry => entry.id === id)));
+  return directory;
 }
 
 export function selectedEmail(directory, adminId) {
   return directory.entries.find(entry => entry.id === (directory.selections[adminId] ?? directory.defaultId))?.email;
 }
 
-export async function manageGmail(txn, directory, adminId, action, argument) {
+export async function manageGmail(txn, directory, adminId, action, argument, env) {
   const chosen = selectedEmail(directory, adminId);
   const entry = directory.entries.find(item => item.id === argument);
   const home = keyboard([
@@ -26,7 +37,7 @@ export async function manageGmail(txn, directory, adminId, action, argument) {
     [button("➕ Tambah Gmail", "add"), button("🗑 Hapus Gmail", "delete")],
     [button("⭐ Jadikan Default", "default"), button("🔙 Kembali", "back")]
   ]);
-  if (action === "back") return { text: "Menu Production.", markup: gmailMenu };
+  if (action === "back") return { text: "Menu pelaporan.", markup: keyboard([[{ text: "Kembali ke menu utama", callback_data: "menu:home" }]]) };
   if (action === "add" && !argument) {
     return { text: "Gunakan /prod_gmail add alamat@gmail.com. Tambahkan hanya alamat yang diizinkan pemiliknya.", markup: gmailMenu };
   }
@@ -37,20 +48,26 @@ export async function manageGmail(txn, directory, adminId, action, argument) {
     if (directory.entries.length >= 20) return { text: "Daftar mencapai batas 20 Gmail.", markup: gmailMenu };
     const id = String(directory.nextId++);
     directory.entries.push({ id, email });
-    directory.defaultId ??= id;
+    if (authorizedGmail(env, email)) directory.defaultId ??= id;
   } else if (["pick", "delete", "default"].includes(action)) {
     if (!argument) {
-      return { text: directory.entries.length ? "Pilih Gmail untuk tindakan ini." : "Daftar Gmail kosong.",
-        markup: keyboard([...directory.entries.map(item => [button(
-          (item.email === chosen ? "✅ " : "") + item.email, action + ":" + item.id
+      const options = action === "delete" ? directory.entries : directory.entries.filter(item => authorizedGmail(env, item.email));
+      return { text: options.length ? "Pilih Gmail untuk tindakan ini." : "Tidak ada Gmail yang dapat digunakan untuk tindakan ini.",
+        markup: keyboard([...options.map(item => [button(
+          (item.email === chosen ? "✅ " : "") + item.email + (!authorizedGmail(env, item.email) ? " · Belum diizinkan" : ""), action + ":" + item.id
         )]), [button("🔙 Kembali", "list")]]) };
     }
     if (!entry) return { text: "Gmail sudah tidak tersedia. Buka daftar terbaru.", markup: gmailMenu };
+    if (action !== "delete" && !authorizedGmail(env, entry.email)) {
+      return { text: "Gmail ini belum diizinkan untuk Production. Verifikasi izin pemilik terlebih dahulu.", markup: gmailMenu };
+    }
     if (action === "pick") directory.selections[adminId] = entry.id;
     if (action === "default") directory.defaultId = entry.id;
     if (action === "delete") {
       directory.entries = directory.entries.filter(item => item.id !== entry.id);
-      if (directory.defaultId === entry.id) delete directory.defaultId;
+      if (directory.defaultId === entry.id) {
+        directory.defaultId = directory.entries.find(item => authorizedGmail(env, item.email))?.id;
+      }
       for (const id of Object.keys(directory.selections)) {
         if (directory.selections[id] === entry.id) delete directory.selections[id];
       }
@@ -62,6 +79,7 @@ export async function manageGmail(txn, directory, adminId, action, argument) {
   await txn.put(key, directory);
   const selected = selectedEmail(directory, adminId);
   return { text: "📧 Daftar Gmail\n" + (directory.entries.map(item =>
-    (item.email === selected ? "✅ " : "") + (item.id === directory.defaultId ? "⭐ " : "") + item.email
+    (item.email === selected ? "✅ " : "") + (item.id === directory.defaultId ? "⭐ " : "") + item.email +
+    (authorizedGmail(env, item.email) ? " · Diizinkan" : " · Belum diizinkan")
   ).join("\n") || "Daftar kosong."), markup: home, picked: action === "pick" };
 }
