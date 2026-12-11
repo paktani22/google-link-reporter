@@ -4,7 +4,7 @@ import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 import { brandCommand, processBrand } from "./brand-protection.js";
 import { analysisCallback, analysisCommand, processAnalysis } from "./threat-analysis.js";
-import { checkGoogle } from "./safe-browsing.js";
+import { checkGoogle, googleFinding, protectionNotice } from "./safe-browsing.js";
 
 const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
@@ -516,11 +516,12 @@ async function handleMessage(message, env) {
     return;
   }
   if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
+    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n" + protectionNotice +
+      "\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
+    await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar.\n" + protectionNotice +
       (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
       (isNetcraftAdmin(env, adminId) ? "\n\nGunakan /menu untuk panduan dan layanan pelaporan." : ""), isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
@@ -574,14 +575,9 @@ async function handleMessage(message, env) {
           ...new Set(matches.map(item => item.threatType))
         ];
 
-        details.push(
-          "GOOGLE SAFE BROWSING: BERBAHAYA",
-          "Jenis ancaman: " + types.join(", ")
-        );
+        details.push(googleFinding(types));
       } else {
-        details.push(
-          "GOOGLE SAFE BROWSING: Tidak ditemukan dalam daftar ancaman"
-        );
+        details.push(googleFinding([]));
       }
     } catch {
       failed = true;

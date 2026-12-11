@@ -1,6 +1,6 @@
 import { processBrand, registry } from "./brand-protection.js";
 import { productionUrl } from "./netcraft-production.js";
-import { checkGoogle } from "./safe-browsing.js";
+import { checkGoogle, googleFinding } from "./safe-browsing.js";
 
 const archive = "https://urlscan.io";
 const scanId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -116,7 +116,6 @@ function present(item) {
   return { text: [item.label, "Nama terkait: " + (item.brands.join(", ") || "Tidak ada kecocokan"), mutedUrl(item.url),
     "Tanggal arsip: " + new Date(item.date).toISOString(), "Alasan: " + item.reason,
     "Kepemilikan: " + item.ownership,
-    ...(item.reputation ? ["Google Safe Browsing: " + item.reputation] : []),
     ...(item.official && item.detected ? ["⚠️ Indikasi keamanan pada domain resmi: " + item.detected + ". Tinjau terpisah."] : []),
     ...(item.submitted !== item.url ? ["URL awal arsip: " + mutedUrl(item.submitted)] : []),
     item.screenshot ? "Screenshot tersedia di arsip." : "Screenshot belum dikonfirmasi.",
@@ -154,7 +153,7 @@ async function search(storage, env, command, argument) {
         statuses: ["Cek URL · Google Safe Browsing: " + (findings.checked ? "respons terverifikasi" : findings.error),
           "URLScan: " + archiveState] }, ...history].slice(0, 10));
     });
-    return { text: mutedUrl(exact) + "\nGoogle Safe Browsing: " + (findings.matches.get(exact) ?? findings.error) +
+    return { text: mutedUrl(exact) + "\n" + (findings.matches.get(exact) ?? "Google Safe Browsing: " + findings.error) +
       "\nKepemilikan: " + owner.ownership + "\nArsip URLScan: " + archiveState + ".", markup: analysisMenu };
   }
   if (!exact && !state.names.length) return { text: "Daftar nama kosong. Gunakan /brand_add." };
@@ -208,9 +207,7 @@ async function search(storage, env, command, argument) {
         if (item) saved.push(item);
       }
     }
-    const lookup = [...new Set([...saved.map(item => item.url), ...(exact ? [exact] : [])])];
-    const findings = lookup.length ? await reputation(lookup, env, deadline) : null;
-    for (const item of saved) item.reputation = findings.matches.get(item.url) ?? findings.error;
+    const findings = exact ? await reputation([exact], env, deadline) : null;
     await storage.transaction(async txn => {
       const old = await txn.get(resultsKey) ?? [];
       const hidden = await txn.get("analysis:hidden") ?? [];
@@ -228,7 +225,7 @@ async function search(storage, env, command, argument) {
     });
     return { text: "Pemeriksaan arsip selesai" + (stop ? " sebagian (HTTP " + stop + ")" : "") + ".\n" +
       statuses.join("\n") + "\nURL diperiksa: " + examined.size + " · Hasil arsip terkini: " + saved.length +
-      (exact && findings ? "\nGoogle Safe Browsing: " + (findings.matches.get(exact) ?? findings.error) : "") +
+      (exact && findings ? "\n" + (findings.matches.get(exact) ?? "Google Safe Browsing: " + findings.error) : "") +
       (Date.now() >= deadline ? "\nBatas waktu Worker tercapai. Sebagian detail belum diperiksa." : "") +
       "\nLihat /threat_results atau /threat_candidates.", markup: analysisMenu };
   } finally {
@@ -246,8 +243,8 @@ async function reputation(urls, env, deadline) {
   try {
     const results = await checkGoogle(urls, env.GOOGLE_SAFE_BROWSING_KEY, AbortSignal.timeout(Math.min(remaining, 4500)));
     if (results.some(match => !urls.includes(match.threat?.url))) return { matches, error: "Respons tidak cocok dengan URL yang diperiksa." };
-    for (const url of urls) matches.set(url, [...new Set(results.filter(match => match.threat.url === url)
-      .map(match => match.threatType))].join(", ") || "Tidak ada kecocokan saat diperiksa.");
+    for (const url of urls) matches.set(url, googleFinding([...new Set(results.filter(match => match.threat.url === url)
+      .map(match => match.threatType))]));
     return { matches, checked: true };
   } catch (error) {
     return { matches, error: error.http ? "HTTP " + error.http + ". Pemeriksaan belum berhasil." :

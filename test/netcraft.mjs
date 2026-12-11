@@ -204,5 +204,5 @@ const group = messages.slice(before).filter(m => m.chat_id === -99);
 assert.equal(group.length, 1);
 assert.match(group[0].text, /GOOGLE LINK REPORTER/);
 assert.match(group[0].text, /HTTP STATUS: 200/);
-assert.match(group[0].text, /Tidak ditemukan dalam daftar ancaman/);
+assert.match(group[0].text, /Tidak ada kecocokan saat diperiksa/);
 console.log("PASS: webhook authorization, admin gating, URL, draft, reason, cancel, confirm, deduplication, status, timeout, 429, malformed receipt, group messages and Stage 1 regression");

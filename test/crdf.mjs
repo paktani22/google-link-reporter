@@ -18,14 +18,16 @@ const run = (command, argument = "", bindings = env, adminId = 11) =>
   processCrdf(store, { command, argument, adminId }, bindings);
 let posts = 0;
 let reads = 0;
+let expectedUrls = [url];
+let expectedDigest = env.CRDF_APPROVED_SHA256;
 globalThis.fetch = async (target, init) => {
   assert.equal(init.headers.Authorization, "Bearer mock-key");
   assert.equal(init.redirect, "manual");
   if (init.method === "POST") {
     posts++;
     assert.equal(target, "https://threatcenter.crdf.fr/api/v2/submissions");
-    assert.equal(init.headers["Idempotency-Key"], "crdf:" + env.CRDF_APPROVED_SHA256);
-    assert.deepEqual(JSON.parse(init.body), { urls: [url] });
+    assert.equal(init.headers["Idempotency-Key"], "crdf:" + expectedDigest);
+    assert.deepEqual(JSON.parse(init.body), { urls: expectedUrls });
     return Response.json({ error: false, data: { ref } }, { status: 202 });
   }
   reads++;
@@ -74,4 +76,11 @@ const pageTwo = await run("status", ref + " 2");
 assert.match(pageTwo.text, /Halaman 2\//);
 assert.doesNotMatch(pageTwo.text, /Dalam antrean/);
 assert.ok(pageTwo.text.length < 4096);
+expectedUrls = [url + "bulk-a", url + "bulk-b"];
+expectedDigest = await crdfApprovalDigest(expectedUrls);
+values.set("request-times", []);
+const batch = await run("report", expectedUrls.join("\n") + "\n" + expectedUrls[0]);
+const batchCode = crdfCallback(batch.markup.inline_keyboard[0][0].callback_data).split(" ")[1];
+assert.match((await run("confirm", batchCode, { ...enabled, CRDF_APPROVED_SHA256: expectedDigest })).text, /HTTP 202/);
+assert.equal(posts, 2);
 console.log("PASS: locked CRDF, pre-existing receipt, exact approval, duplicate confirmation, authenticated status");

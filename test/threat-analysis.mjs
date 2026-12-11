@@ -67,6 +67,8 @@ assert.match((await run("scan", "", { URLSCAN_API_KEY: "fixture" })).text, /izin
 assert.match((await run("candidates", "", { URLSCAN_API_KEY: "fixture" })).text, /izin penggunaan/);
 const reputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture" });
 assert.match(reputation.text, /SOCIAL_ENGINEERING/);
+assert.match(reputation.text, /berpotensi berbahaya/);
+assert.match(reputation.text, /safe-browsing\/v4\/advisory/);
 assert.match((await run("history")).text, /respons terverifikasi/);
 assert.equal(requests, 0);
 const summary = await run("phish");
