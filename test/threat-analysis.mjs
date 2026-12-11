@@ -32,6 +32,7 @@ globalThis.fetch = async (input, options) => {
   const endpoint = new URL(input);
   if (endpoint.hostname === "safebrowsing.googleapis.com") {
     assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "manual");
     const [{ url }] = JSON.parse(options.body).threatInfo.threatEntries;
     return Response.json({ matches: [{ threatType: "SOCIAL_ENGINEERING", threat: { url } }] });
   }

@@ -4,7 +4,7 @@ export async function checkGoogle(links, key, signal) {
   const endpoint = new URL("https://safebrowsing.googleapis.com/v4/threatMatches:find");
   endpoint.searchParams.set("key", key);
   const response = await fetch(endpoint.href, {
-    method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+    method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       client: { clientId: "google-link-reporter", clientVersion: "1.0" },
       threatInfo: { threatTypes, platformTypes: ["ANY_PLATFORM"], threatEntryTypes: ["URL"],
