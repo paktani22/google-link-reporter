@@ -34,7 +34,10 @@ export function analysisCommand(text) {
 function canonical(value) {
   try {
     if (value.length > 1200) return null;
-    return productionUrl(new URL(value));
+    const url = new URL(value);
+    const sensitiveParameters = /^(?:access[-_]?token|api[-_]?key|auth(?:orization)?|client[-_]?secret|credential|id[-_]?token|jwt|otp|pass(?:word|wd)|refresh[-_]?token|session(?:id)?|signature|token|x-amz-.+)$/i;
+    if ([...url.searchParams.keys()].some(name => sensitiveParameters.test(name))) return null;
+    return productionUrl(url);
   } catch { return null; }
 }
 
@@ -45,6 +48,10 @@ function matchingNames(value, names) {
 
 function proofLink(id) {
   return archive + "/result/" + id + "/";
+}
+
+function fresh(item, now) {
+  return Number.isFinite(item.date) && item.date <= now && now - item.date <= week;
 }
 
 function rateHeaders(response) {
@@ -131,7 +138,7 @@ async function search(storage, env, command, argument) {
   const deadline = now + 19500;
   const state = await registry(storage);
   const exact = command === "check" ? canonical(argument) : null;
-  if (command === "check" && !exact) return { text: "Gunakan /threat_check <URL HTTP(S) publik>." };
+  if (command === "check" && !exact) return { text: "Gunakan URL HTTP(S) publik tanpa kredensial atau token." };
   const archiveAllowed = env.URLSCAN_ARCHIVE_USE_APPROVED === "true";
   const archiveState = !env.URLSCAN_API_KEY ? "key belum tersedia" :
     !archiveAllowed ? "izin penggunaan dan penyimpanan arsip belum dikonfirmasi" : null;
@@ -208,6 +215,7 @@ async function search(storage, env, command, argument) {
       const old = await txn.get(resultsKey) ?? [];
       const hidden = await txn.get("analysis:hidden") ?? [];
       const merged = [...saved, ...old].filter((item, i, all) =>
+        fresh(item, now) && canonical(item.url) && canonical(item.submitted) &&
         !hidden.includes(item.url) && all.findIndex(other => other.url === item.url) === i).slice(0, 60);
       const history = await txn.get(historyKey) ?? [];
       await txn.put(resultsKey, merged);
@@ -280,10 +288,12 @@ export async function processAnalysis(storage, env, { adminId, command, argument
   }
   const state = await registry(storage);
   const now = Date.now();
-  const list = (await storage.get(resultsKey) ?? []).map(item => currentOwnership(item, state, now));
+  const list = (await storage.get(resultsKey) ?? [])
+    .filter(item => fresh(item, now) && canonical(item.url) && canonical(item.submitted))
+    .map(item => currentOwnership(item, state, now));
   if (["results", "candidates", "suspicious"].includes(command)) {
     const filtered = list.filter(item => command === "results" || (command === "suspicious"
-      ? item.label.startsWith("⚠️") : item.detected && !item.official && item.date >= Date.now() - week)).slice(0, 12);
+      ? item.label.startsWith("⚠️") : item.detected && !item.official)).slice(0, 12);
     return { text: filtered.length ? "Pilih hasil untuk melihat detail." : "Belum ada hasil tersimpan dalam kategori ini.",
       markup: { inline_keyboard: [...filtered.map(item => [{ text: item.label + " · " + new URL(item.url).hostname.slice(0, 36),
         callback_data: "threat:detail:" + item.id }]), [{ text: "Kembali", callback_data: "threat:home" }]] } };
@@ -306,7 +316,7 @@ export async function processAnalysis(storage, env, { adminId, command, argument
     return { text: "Hasil dikeluarkan dari daftar.", markup: analysisMenu };
   }
   const hold = await processBrand(storage, { adminId, command: "check", argument: [item.url] });
-  if (hold.text || item.official || !item.detected || now - item.date > week || item.date > now ||
+  if (hold.text || item.official || !item.detected ||
       !state.reviews.some(review => review.url === item.url && review.until > now)) {
     return { text: hold.text ?? "Penyiapan draf memerlukan bukti arsip terkini dan tinjauan kepemilikan aktif dengan /brand_review.", markup: itemButtons(item) };
   }
