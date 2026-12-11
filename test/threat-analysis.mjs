@@ -29,8 +29,13 @@ let dnsToken;
 let throttle = false;
 let requests = 0;
 globalThis.fetch = async (input, options) => {
-  assert.equal(options.method ?? "GET", "GET");
   const endpoint = new URL(input);
+  if (endpoint.hostname === "safebrowsing.googleapis.com") {
+    assert.equal(options.method, "POST");
+    const [{ url }] = JSON.parse(options.body).threatInfo.threatEntries;
+    return Response.json({ matches: [{ threatType: "SOCIAL_ENGINEERING", threat: { url } }] });
+  }
+  assert.equal(options.method ?? "GET", "GET");
   if (endpoint.hostname === "dns.google") {
     return Response.json({ Status: 0, Answer: [{ name: endpoint.searchParams.get("name") + ".", type: 16, data: '"' + dnsToken + '"' }] });
   }
@@ -57,6 +62,9 @@ env.TELEGRAM_UPDATES = { idFromName: name => name, get: () => ({
 }) };
 
 assert.match((await run("scan", "", {})).text, /belum tersedia/);
+const reputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture" });
+assert.match(reputation.text, /SOCIAL_ENGINEERING/);
+assert.match((await run("history")).text, /respons terverifikasi/);
 assert.equal(requests, 0);
 const summary = await run("phish");
 assert.match(summary.text, /DEWA88, KAYABET99/);

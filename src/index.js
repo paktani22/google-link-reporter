@@ -4,6 +4,7 @@ import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 import { brandCommand, processBrand } from "./brand-protection.js";
 import { analysisCallback, analysisCommand, processAnalysis } from "./threat-analysis.js";
+import { checkGoogle } from "./safe-browsing.js";
 
 const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
@@ -234,54 +235,6 @@ async function inspectWebsite(link, signal) {
   }
 
   throw new Error("Terlalu banyak redirect.");
-}
-
-async function checkGoogle(link, key, signal) {
-  const endpoint = new URL(
-    "https://safebrowsing.googleapis.com/v4/threatMatches:find"
-  );
-
-  endpoint.searchParams.set("key", key);
-
-  const response = await fetch(endpoint.toString(), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      client: {
-        clientId: "google-link-reporter",
-        clientVersion: "1.0"
-      },
-      threatInfo: {
-        threatTypes: [
-          "MALWARE",
-          "SOCIAL_ENGINEERING",
-          "UNWANTED_SOFTWARE"
-        ],
-        platformTypes: ["ANY_PLATFORM"],
-        threatEntryTypes: ["URL"],
-        threatEntries: [{ url: link }]
-      }
-    }),
-    signal
-  });
-
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error("Google Safe Browsing HTTP " + response.status);
-  }
-
-  const data = await response.json();
-  const threatTypes = ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE"];
-  if (!data || typeof data !== "object" || Array.isArray(data) ||
-      (data.matches !== undefined && (!Array.isArray(data.matches) ||
-        data.matches.some(match => !threatTypes.includes(match?.threatType)))) ||
-      (data.matches === undefined && Object.keys(data).length !== 0)) {
-    throw new Error("Respons Google Safe Browsing tidak valid");
-  }
-
-  return data.matches ?? [];
 }
 
 function telegram(env, chatId, text, markup) {
@@ -611,7 +564,7 @@ async function handleMessage(message, env) {
     // Google Safe Browsing
     try {
       const matches = await checkGoogle(
-        link,
+        [link],
         env.GOOGLE_SAFE_BROWSING_KEY,
         deadline
       );

@@ -1,5 +1,6 @@
 import { processBrand, registry } from "./brand-protection.js";
 import { productionUrl } from "./netcraft-production.js";
+import { checkGoogle } from "./safe-browsing.js";
 
 const archive = "https://urlscan.io";
 const scanId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -75,12 +76,13 @@ function profile(details, id, expected, state, now) {
   const categories = Array.isArray(verdict?.categories) ? verdict.categories.map(x => String(x).toLowerCase()) : [];
   const detected = verdict?.malicious === true && (categories.includes("phishing") ? "phishing" :
     categories.includes("malware") ? "malware" : categories.includes("scam") ? "scam" : null);
+  const externalRedirect = new URL(url).hostname !== new URL(submitted).hostname;
   const reason = detected ? "Verdik resmi URLScan " + detected + " pada URL akhir arsip." :
-    url !== submitted ? "Arsip menunjukkan URL awal dan akhir berbeda. Perlu tinjauan." :
+    externalRedirect ? "Arsip menunjukkan pengalihan ke host lain. Perlu tinjauan." :
       "Arsip tersedia. Belum ada putusan spesifik URLScan untuk phishing, scam, atau malware.";
   return { id, url, submitted, brands, date, reason, detected,
     signal: detected === "phishing" ? "🚨 Phishing Terdeteksi" : detected === "malware" ? "🦠 Malware Terdeteksi" :
-        detected === "scam" ? "🚫 Scam Terdeteksi" : url !== submitted ? "⚠️ Situs Mencurigakan" : "❔ Belum Terverifikasi",
+        detected === "scam" ? "🚫 Scam Terdeteksi" : externalRedirect ? "⚠️ Situs Mencurigakan" : "❔ Belum Terverifikasi",
     screenshot: Boolean(typeof details.task.screenshotURL === "string" &&
       details.task.screenshotURL === archive + "/screenshots/" + id + ".png") };
 }
@@ -107,6 +109,7 @@ function present(item) {
   return { text: [item.label, "Nama terkait: " + (item.brands.join(", ") || "Tidak ada kecocokan"), mutedUrl(item.url),
     "Tanggal arsip: " + new Date(item.date).toISOString(), "Alasan: " + item.reason,
     "Kepemilikan: " + item.ownership,
+    ...(item.reputation ? ["Google Safe Browsing: " + item.reputation] : []),
     ...(item.official && item.detected ? ["⚠️ Indikasi keamanan pada domain resmi: " + item.detected + ". Tinjau terpisah."] : []),
     ...(item.submitted !== item.url ? ["URL awal arsip: " + mutedUrl(item.submitted)] : []),
     item.screenshot ? "Screenshot tersedia di arsip." : "Screenshot belum dikonfirmasi.",
@@ -124,12 +127,26 @@ function searchPath(names, exact) {
 }
 
 async function search(storage, env, command, argument) {
-  if (!env.URLSCAN_API_KEY) return { text: "URLScan belum tersedia. Tambahkan Secret URLSCAN_API_KEY yang diizinkan." };
   const now = Date.now();
   const deadline = now + 19500;
   const state = await registry(storage);
   const exact = command === "check" ? canonical(argument) : null;
   if (command === "check" && !exact) return { text: "Gunakan /threat_check <URL HTTP(S) publik>." };
+  if (!env.URLSCAN_API_KEY) {
+    if (!exact || !env.GOOGLE_SAFE_BROWSING_KEY) {
+      return { text: "URLScan belum tersedia. Tambahkan Secret URLSCAN_API_KEY yang diizinkan." };
+    }
+    const findings = await reputation([exact], env, deadline);
+    const owner = currentOwnership({ url: exact }, state, now);
+    await storage.transaction(async txn => {
+      const history = await txn.get(historyKey) ?? [];
+      await txn.put(historyKey, [{ at: now, count: 0,
+        statuses: ["Cek URL · Google Safe Browsing: " + (findings.checked ? "respons terverifikasi" : findings.error),
+          "URLScan: key belum tersedia"] }, ...history].slice(0, 10));
+    });
+    return { text: mutedUrl(exact) + "\nGoogle Safe Browsing: " + (findings.matches.get(exact) ?? findings.error) +
+      "\nKepemilikan: " + owner.ownership + "\nArsip URLScan belum tersedia.", markup: analysisMenu };
+  }
   if (!exact && !state.names.length) return { text: "Daftar nama kosong. Gunakan /brand_add." };
   const runId = crypto.randomUUID();
   const admission = await storage.transaction(async txn => {
@@ -181,6 +198,9 @@ async function search(storage, env, command, argument) {
         if (item) saved.push(item);
       }
     }
+    const lookup = [...new Set([...saved.map(item => item.url), ...(exact ? [exact] : [])])];
+    const findings = lookup.length ? await reputation(lookup, env, deadline) : null;
+    for (const item of saved) item.reputation = findings.matches.get(item.url) ?? findings.error;
     await storage.transaction(async txn => {
       const old = await txn.get(resultsKey) ?? [];
       const hidden = await txn.get("analysis:hidden") ?? [];
@@ -197,6 +217,7 @@ async function search(storage, env, command, argument) {
     });
     return { text: "Pemeriksaan arsip selesai" + (stop ? " sebagian (HTTP " + stop + ")" : "") + ".\n" +
       statuses.join("\n") + "\nURL diperiksa: " + examined.size + " · Hasil arsip terkini: " + saved.length +
+      (exact && findings ? "\nGoogle Safe Browsing: " + (findings.matches.get(exact) ?? findings.error) : "") +
       (Date.now() >= deadline ? "\nBatas waktu Worker tercapai. Sebagian detail belum diperiksa." : "") +
       "\nLihat /threat_results atau /threat_candidates.", markup: analysisMenu };
   } finally {
@@ -206,12 +227,29 @@ async function search(storage, env, command, argument) {
   }
 }
 
+async function reputation(urls, env, deadline) {
+  const remaining = deadline - Date.now();
+  const matches = new Map();
+  if (!env.GOOGLE_SAFE_BROWSING_KEY) return { matches, error: "Key belum tersedia." };
+  if (remaining <= 100) return { matches, error: "Batas waktu pemeriksaan tercapai." };
+  try {
+    const results = await checkGoogle(urls, env.GOOGLE_SAFE_BROWSING_KEY, AbortSignal.timeout(Math.min(remaining, 4500)));
+    if (results.some(match => !urls.includes(match.threat?.url))) return { matches, error: "Respons tidak cocok dengan URL yang diperiksa." };
+    for (const url of urls) matches.set(url, [...new Set(results.filter(match => match.threat.url === url)
+      .map(match => match.threatType))].join(", ") || "Tidak ada kecocokan saat diperiksa.");
+    return { matches, checked: true };
+  } catch (error) {
+    return { matches, error: error.http ? "HTTP " + error.http + ". Pemeriksaan belum berhasil." :
+      error.name === "TimeoutError" || error.name === "AbortError" ? "Waktu tunggu habis." : "Koneksi atau respons gagal." };
+  }
+}
+
 export async function processAnalysis(storage, env, { adminId, command, argument }) {
   if (command === "home") return { text: "Analisis pasif dan peninjauan bukti.", markup: analysisMenu };
   if (command === "scan" || command === "phish" || (command === "check" && argument)) {
     return search(storage, env, command, argument);
   }
-  if (command === "check") return { text: "Gunakan /threat_check <URL publik> untuk mencari arsip. Pemeriksaan URL lama tetap tersedia." };
+  if (command === "check") return { text: "Gunakan /threat_check <URL publik> untuk memeriksa reputasi dan mencari arsip." };
   if (command === "settings") {
     const state = await registry(storage);
     return { text: "Nama aktif: " + state.names.join(", ") + "\nURLScan: " +

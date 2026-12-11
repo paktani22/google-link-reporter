@@ -1,0 +1,26 @@
+const threatTypes = ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE"];
+
+export async function checkGoogle(links, key, signal) {
+  const endpoint = new URL("https://safebrowsing.googleapis.com/v4/threatMatches:find");
+  endpoint.searchParams.set("key", key);
+  const response = await fetch(endpoint.href, {
+    method: "POST", redirect: "error", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client: { clientId: "google-link-reporter", clientVersion: "1.0" },
+      threatInfo: { threatTypes, platformTypes: ["ANY_PLATFORM"], threatEntryTypes: ["URL"],
+        threatEntries: links.map(url => ({ url })) }
+    }), signal
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Object.assign(new Error("Google Safe Browsing HTTP " + response.status), { http: response.status });
+  }
+  const data = await response.json();
+  if (!data || typeof data !== "object" || Array.isArray(data) ||
+      (data.matches !== undefined && (!Array.isArray(data.matches) ||
+        data.matches.some(match => !threatTypes.includes(match?.threatType)))) ||
+      (data.matches === undefined && Object.keys(data).length !== 0)) {
+    throw new Error("Respons Google Safe Browsing tidak valid");
+  }
+  return data.matches ?? [];
+}
