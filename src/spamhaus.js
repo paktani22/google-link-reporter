@@ -2,7 +2,7 @@ import { currentEvidence, evidenceSource, productionUrl } from "./netcraft-produ
 import { brandHold } from "./brand-protection.js";
 
 const base = "https://submit.spamhaus.org/portal/api/v1";
-const commands = /^\/spamhaus_(report|reason|evidence|confirm|cancel|status|history)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const commands = /^\/spamhaus_(report|reason|evidence|confirm|cancel|status|history|usage)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const idPattern = /^[a-z0-9-]{16,128}$/i;
 export const spamhausHelp = "Spamhaus admin: /spamhaus_report <satu URL>, /spamhaus_reason <alasan phishing>, /spamhaus_cancel, /spamhaus_status, /spamhaus_history. Kategori yang didukung bot: phishing (phish).";
 
@@ -16,6 +16,7 @@ export function spamhausCallback(data) {
   if (status) return "/spamhaus_status " + status[1];
   if (data === "spamhaus:status") return "/spamhaus_status";
   if (data === "spamhaus:history") return "/spamhaus_history";
+  if (data === "spamhaus:usage") return "/spamhaus_usage";
   if (data === "spamhaus:cancel") return "/spamhaus_cancel";
   const match = /^spamhaus:confirm:([0-9a-f-]{36})$/.exec(data);
   return match ? "/spamhaus_confirm " + match[1] : null;
@@ -84,6 +85,17 @@ export async function processSpamhaus(storage, { adminId, command, argument, pre
     const stored = JSON.parse(env.SPAMHAUS_VERIFIED_TEST_RECEIPT ?? "null");
     if (idPattern.test(stored?.id ?? "") && typeof stored.url === "string") prior = stored;
   } catch { /* Optional verified receipt. */ }
+  if (command === "usage") {
+    const unknown = "Kuota numerik Spamhaus belum dikonfirmasi.";
+    if (!env.SPAMHAUS_API_KEY) return { text: "Key Spamhaus belum tersedia. " + unknown };
+    if ((await storage.get("backoff") ?? 0) > Date.now()) return { text: "Jeda permintaan Spamhaus masih berlaku. " + unknown };
+    const answer = await request(storage, env, "/submissions/count");
+    const { total, matched } = answer.data ?? {};
+    if (answer.http !== 200 || !Number.isSafeInteger(total) || !Number.isSafeInteger(matched) ||
+        matched < 0 || total < matched) return { text: "Aktivitas Spamhaus belum terverifikasi. " + outcome(answer.http) + " " + unknown };
+    return { text: "Aktivitas Spamhaus · 30 hari terakhir\nJumlah pengajuan: " + total +
+      "\nDitemukan pada dataset: " + matched + "\n" + unknown };
+  }
   if (command === "history") {
     if (!env.SPAMHAUS_API_KEY) return { text: "Key Spamhaus belum tersedia." };
     if ((await storage.get("backoff") ?? 0) > Date.now()) return { text: "Jeda permintaan Spamhaus masih berlaku." };

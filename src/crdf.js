@@ -193,7 +193,11 @@ export async function processCrdf(storage, { adminId, command, argument, prepare
     if (!env.CRDF_API_KEY) return { text: "Key CRDF belum tersedia untuk membaca kuota." };
     const result = await request(storage, env, "quota");
     const windows = result.data?.data?.usage_windows;
-    if (result.http !== 200 || !windows) return { text: "Kuota CRDF belum terverifikasi. " + failure(result) };
+    const present = window => Number.isSafeInteger(window?.remaining) && Number.isSafeInteger(window?.limit) &&
+      window.remaining >= 0 && window.remaining <= window.limit;
+    if (result.http !== 200 || result.data?.error !== false || !present(windows?.minute) || !present(windows?.day)) {
+      return { text: "Kuota CRDF belum terverifikasi. " + failure(result) };
+    }
     return { text: "Kuota CRDF dari API resmi\nMenit: " + (windows.minute?.remaining ?? "?") + "/" +
       (windows.minute?.limit ?? "?") + "\nHari: " + (windows.day?.remaining ?? "?") + "/" + (windows.day?.limit ?? "?") };
   }

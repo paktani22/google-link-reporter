@@ -36,7 +36,7 @@ function harness(enabled = true) {
     NETCRAFT_SANDBOX_ENABLED: String(enabled), NETCRAFT_ADMIN_IDS: "11, 13",
     TELEGRAM_WEBHOOK_SECRET: "test", TELEGRAM_BOT_TOKEN: "mock",
     TELEGRAM_CHAT_ID: -99, GOOGLE_SAFE_BROWSING_KEY: "mock", NETCRAFT_PRODUCTION_REPORTER_EMAIL: "reporter@gmail.com",
-    BRAND_PROTECTION_ENABLED: "true",
+    BRAND_PROTECTION_ENABLED: "true", GOOGLE_SAFE_BROWSING_USE_AUTHORIZED: "true",
     TELEGRAM_UPDATES: {
       idFromName: name => name,
       get(name) {

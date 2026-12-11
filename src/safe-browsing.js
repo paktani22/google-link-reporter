@@ -1,6 +1,11 @@
 const threatTypes = ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE"];
 export const advisory = "https://developers.google.com/safe-browsing/v4/advisory";
 export const protectionNotice = "Pemeriksaan daftar Google Safe Browsing dapat melewatkan ancaman atau memberi peringatan keliru. " + advisory;
+export const authorizationHold = "Google Safe Browsing: dijeda sampai izin penggunaan dan pembatasan key terverifikasi.";
+
+export function safeBrowsingAuthorized(env) {
+  return env.GOOGLE_SAFE_BROWSING_USE_AUTHORIZED === "true";
+}
 
 export function googleFinding(types) {
   return types.length ? "Google Safe Browsing: URL ini berpotensi berbahaya (" + types.join(", ") + "). " + protectionNotice :

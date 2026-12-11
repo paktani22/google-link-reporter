@@ -1,6 +1,6 @@
 import { processBrand, registry } from "./brand-protection.js";
 import { productionUrl } from "./netcraft-production.js";
-import { checkGoogle, googleFinding } from "./safe-browsing.js";
+import { authorizationHold, checkGoogle, googleFinding, safeBrowsingAuthorized } from "./safe-browsing.js";
 
 const archive = "https://urlscan.io";
 const scanId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -142,7 +142,7 @@ async function search(storage, env, command, argument) {
   const archiveState = !env.URLSCAN_API_KEY ? "key belum tersedia" :
     !archiveAllowed ? "izin penggunaan dan penyimpanan arsip belum dikonfirmasi" : null;
   if (archiveState) {
-    if (!exact || !env.GOOGLE_SAFE_BROWSING_KEY) {
+    if (!exact) {
       return { text: "URLScan belum tersedia: " + archiveState + "." };
     }
     const findings = await reputation([exact], env, deadline);
@@ -238,6 +238,7 @@ async function search(storage, env, command, argument) {
 async function reputation(urls, env, deadline) {
   const remaining = deadline - Date.now();
   const matches = new Map();
+  if (!safeBrowsingAuthorized(env)) return { matches, error: authorizationHold.slice("Google Safe Browsing: ".length) };
   if (!env.GOOGLE_SAFE_BROWSING_KEY) return { matches, error: "Key belum tersedia." };
   if (remaining <= 100) return { matches, error: "Batas waktu pemeriksaan tercapai." };
   try {
@@ -270,7 +271,9 @@ export async function processAnalysis(storage, env, { adminId, command, argument
     const quota = await storage.get(quotaKey);
     const data = quota?.rate;
     return { text: data ? "Header URLScan terakhir\nSisa: " + (data.remaining ?? "?") + "/" + (data.limit ?? "?") +
-      "\nLingkup: " + (data.scope ?? "?") + "\nReset: " + (data.reset ?? "?") : "Kuota URLScan belum terbaca.", markup: analysisMenu };
+      "\nLingkup: " + (data.scope ?? "?") + "\nReset: " + (data.reset ?? "?") :
+      "Kuota URLScan belum terbaca. Gunakan /crdf_quota, /prod_quota atau /spamhaus_usage untuk layanan pelaporan. " +
+      "Kuota Google Safe Browsing dikelola di Google Cloud Console.", markup: analysisMenu };
   }
   if (command === "history") {
     const history = await storage.get(historyKey) ?? [];

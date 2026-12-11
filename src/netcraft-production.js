@@ -3,9 +3,10 @@ import { brandHold } from "./brand-protection.js";
 
 const reportOrigin = "https://report.netcraft.com";
 const base = reportOrigin + "/api/v3";
-const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|history|gmail)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|history|gmail|quota)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const maxUrls = 1000;
+const hourlyLimit = 50;
 class ExampleDomainError extends Error {}
 const states = { processing: "Sedang diperiksa", "no threats": "Tidak ditemukan ancaman",
   unavailable: "URL tidak dapat diakses", malicious: "Terdeteksi berbahaya",
@@ -38,6 +39,7 @@ export function productionCallback(data) {
   const status = /^netcraft:prod_status:([A-Za-z0-9_-]{16,43})$/.exec(data);
   if (status) return "/prod_status " + status[1];
   if (data === "netcraft:prod_history") return "/prod_history";
+  if (data === "netcraft:prod_quota") return "/prod_quota";
   if (data === "netcraft:prod_cancel") return "/prod_cancel";
   const gmail = /^netcraft:gmail:(list|pick|add|delete|default|back)(?::(\d{1,10}))?$/.exec(data);
   if (gmail) return "/prod_gmail " + gmail[1] + (gmail[2] ? " " + gmail[2] : "");
@@ -228,6 +230,17 @@ export async function processProduction(storage, { adminId, command, argument, r
     const draft = await txn.get(key);
     const legacy = await txn.get("attempt");
     const report = operational ? null : legacy;
+    if (command === "quota") {
+      const now = Date.now();
+      const since = now - 3600000;
+      const attempts = (await txn.get("operational-attempt-times") ?? []).filter(at => at > since).length +
+        Number(Date.parse(legacy?.at) > since);
+      const backoff = await txn.get("operational-backoff") ?? 0;
+      return { text: "Batas Netcraft yang dikonfirmasi: 50 pengajuan per jam. " +
+        "Worker: " + attempts + "/" + hourlyLimit + " percobaan dalam satu jam bergulir." +
+        (backoff > now ? "\nJeda pengiriman sampai " + new Date(backoff).toISOString() + "." : "") +
+        "\nSisa kuota akun dari Netcraft tidak tersedia." };
+    }
     if (command === "view") return { text: draft ? "Netcraft · " + (draft.urls ?? [draft.url]).length + " URL · " +
       (draft.reason ? "alasan tersedia" : "menunggu alasan") : "Netcraft · belum ada draf." };
     if (command === "reason-text" && (!draft || ![1, 2].includes(draft.form) || draft.reason || report)) return { ignored: true };
@@ -336,7 +349,7 @@ export async function processProduction(storage, { adminId, command, argument, r
       const attempts = (await txn.get("operational-attempt-times") ?? []).filter(at => at > windowStart);
       const legacyInWindow = Date.parse(legacy?.at) > windowStart;
       const backoff = await txn.get("operational-backoff") ?? 0;
-      if (backoff > now || attempts.length + Number(legacyInWindow) >= 50) {
+      if (backoff > now || attempts.length + Number(legacyInWindow) >= hourlyLimit) {
         return { text: "Batas Netcraft aktif. Draf tidak dikirim dan dapat ditinjau kembali setelah batas berakhir." };
       }
       await txn.put("operational-attempt-times", [...attempts, now]);

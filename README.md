@@ -99,6 +99,20 @@ Ketiga penyedia menahan draf dan konfirmasi untuk domain resmi serta subdomainny
 - Draf otomatis membutuhkan putusan spesifik URLScan yang masih baru dan tinjauan nonresmi dengan `/brand_review`. Pilih layanan dari detail kandidat. Draf aktif tidak ditimpa. Netcraft meminta pemilihan Gmail berizin. CRDF menerima URL saja dan Spamhaus hanya ditawarkan untuk phishing. Pengiriman tetap melalui tombol konfirmasi penyedia.
 - Untuk verifikasi kontrol DNS, jalankan `/brand_challenge <nama> <domain>`, pasang nilai TXT yang ditampilkan, lalu jalankan `/brand_verify <domain>`. Bot memeriksa nama serta nilai TXT yang persis sama. Admin tetap menilai hubungan domain tersebut dengan merek.
 
+### Izin Google Safe Browsing dan informasi kuota
+
+Google Safe Browsing dijeda melalui `GOOGLE_SAFE_BROWSING_USE_AUTHORIZED=false`. Aktifkan hanya setelah penggunaan nonkomersial sesuai ketentuan atau izin terpisah terbukti dan pembatasan key yang digunakan Worker diperiksa di Google Cloud. Pembatasan API key harus mencakup hanya API yang diperlukan. Catat pembatasan aplikasi yang sesuai dengan lingkungan Worker. Pemeriksaan domain dan HTTP umum tetap tersedia. [Ketentuan Safe Browsing](https://developers.google.com/safe-browsing/terms) · [Metadata API key](https://docs.cloud.google.com/api-keys/docs/get-info-api-keys)
+
+`/prod_quota` menunjukkan batas Netcraft yang dikonfirmasi dan jumlah percobaan dari Worker. `/crdf_quota` membaca jendela pemakaian resmi akun. `/spamhaus_usage` membaca aktivitas 30 hari dan memberi tahu bahwa kuota pengiriman belum dikonfirmasi. Untuk Google, cek kuota project di Cloud Console dengan akses project yang sesuai.
+
+### Backup dan pemulihan
+
+Untuk workbook Tracker yang sudah ada, gunakan riwayat versi Sheets sebagai titik pemulihan. Ekspor baca-saja untuk audit bisa menggunakan `spreadsheets.get` dengan rentang terbatas dan field `userEnteredValue`, `userEnteredFormat`, `note` dan `dataValidation`. Sertakan metadata tab dan grafik jika diperlukan. Simpan ekspor serta checksum di penyimpanan privat di luar repo. Pemulihan rentang menggunakan `updateCells` dengan field mask eksplisit. Penulisan ke produksi memerlukan verifikasi rentang dan titik pemulihan.
+
+Durable Object SQLite menggunakan pemulihan waktu tertentu Cloudflare dalam jendela maksimal 30 hari. Sebelum pemulihan operasional, jeda pengiriman, catat bookmark, lalu cocokkan UUID atau referensi penyedia setelah pemulihan sebelum pengiriman dilanjutkan. Rekonsiliasi ini melindungi dari pengiriman ulang laporan yang telah diterima penyedia. [Cloudflare SQLite storage dan PITR](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
+
+`node scripts/restore-drill.mjs` menguji replay payload Sheets dengan data simulasi dan pemulihan SQLite Durable Object di Miniflare. Setel `GLR_MINIFLARE_MODULE` ke lokasi modul Miniflare lokal. Drill tidak menghubungi workbook atau Worker produksi.
+
 ### Verifikasi eksternal yang terisolasi
 
 Jalankan `node scripts/check-reputation-api.mjs google` untuk membandingkan Lookup v4 dan URL Search v5 memakai situs rujukan IANA. Jalankan `node scripts/check-reputation-api.mjs urlscan` untuk menguji pembacaan arsip publik IANA. Skrip membaca key dari variabel proses atau stdin dengan `--stdin`. Keluaran hanya status HTTP, alasan terpilih, jumlah kecocokan, dan header kuota numerik. Mode `--no-key` hanya menguji respons tanpa kredensial. Skrip tidak membutuhkan Wrangler, webhook Telegram, atau konfigurasi ketiga penyedia laporan.

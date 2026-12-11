@@ -4,7 +4,7 @@ import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 import { brandCommand, processBrand } from "./brand-protection.js";
 import { analysisCallback, analysisCommand, processAnalysis } from "./threat-analysis.js";
-import { checkGoogle, googleFinding, protectionNotice } from "./safe-browsing.js";
+import { authorizationHold, checkGoogle, googleFinding, protectionNotice, safeBrowsingAuthorized } from "./safe-browsing.js";
 
 const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
@@ -12,6 +12,7 @@ const serviceMenu = { inline_keyboard: [
   [{ text: "Cek status laporan", callback_data: "menu:status" }, { text: "Riwayat CRDF", callback_data: "crdf:history" }],
   [{ text: "Riwayat Spamhaus", callback_data: "spamhaus:history" }, { text: "Riwayat Netcraft", callback_data: "netcraft:prod_history" }],
   [{ text: "📧 Daftar Gmail", callback_data: "netcraft:gmail:list" }, { text: "Kuota CRDF", callback_data: "crdf:quota" }],
+  [{ text: "Batas Netcraft", callback_data: "netcraft:prod_quota" }, { text: "Aktivitas Spamhaus", callback_data: "spamhaus:usage" }],
   [{ text: "🛡 Perlindungan Domain Resmi", callback_data: "brand:official" }, { text: "📋 Daftar Nama Situs", callback_data: "brand:list" }],
   [{ text: "🔍 Cari & Analisis Situs", callback_data: "threat:home" }],
   [{ text: "Panduan penggunaan", callback_data: "menu:help" }]
@@ -516,12 +517,14 @@ async function handleMessage(message, env) {
     return;
   }
   if (/^\/start(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n" + protectionNotice +
+    await telegram(env, message.chat.id, "GOOGLE LINK REPORTER\n\nKirim link website yang ingin diperiksa.\n" +
+      (safeBrowsingAuthorized(env) ? protectionNotice : authorizationHold) +
       "\n\nPerintah:\n/start - Mulai bot\n/help - Bantuan", isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
   }
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
-    await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar.\n" + protectionNotice +
+    await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar.\n" +
+      (safeBrowsingAuthorized(env) ? protectionNotice : authorizationHold) +
       (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
       (isNetcraftAdmin(env, adminId) ? "\n\nGunakan /menu untuk panduan dan layanan pelaporan." : ""), isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
@@ -549,7 +552,7 @@ async function handleMessage(message, env) {
     return;
   }
 
-  if (!env.TELEGRAM_CHAT_ID || !env.GOOGLE_SAFE_BROWSING_KEY) {
+  if (!env.TELEGRAM_CHAT_ID) {
     console.error("Konfigurasi pemeriksaan URL belum lengkap");
     await reply("Pemeriksaan gagal karena konfigurasi layanan belum lengkap.");
     return;
@@ -562,29 +565,16 @@ async function handleMessage(message, env) {
   for (const link of links) {
     const details = ["LINK: " + link];
 
-    // Google Safe Browsing
-    try {
-      const matches = await checkGoogle(
-        [link],
-        env.GOOGLE_SAFE_BROWSING_KEY,
-        deadline
-      );
-
-      if (matches.length > 0) {
-        const types = [
-          ...new Set(matches.map(item => item.threatType))
-        ];
-
-        details.push(googleFinding(types));
-      } else {
-        details.push(googleFinding([]));
+    if (!safeBrowsingAuthorized(env)) details.push(authorizationHold);
+    else {
+      try {
+        if (!env.GOOGLE_SAFE_BROWSING_KEY) throw new Error("Safe Browsing key unavailable");
+        const matches = await checkGoogle([link], env.GOOGLE_SAFE_BROWSING_KEY, deadline);
+        details.push(googleFinding([...new Set(matches.map(item => item.threatType))]));
+      } catch {
+        failed = true;
+        details.push("Google Safe Browsing: gagal diperiksa.");
       }
-    } catch {
-      failed = true;
-      details.push(
-        "GOOGLE SAFE BROWSING: GAGAL DIPERIKSA",
-        "Keterangan: Layanan tidak dapat menyelesaikan pemeriksaan."
-      );
     }
 
     // Pemeriksaan status domain dan halaman

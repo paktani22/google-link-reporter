@@ -65,7 +65,9 @@ env.TELEGRAM_UPDATES = { idFromName: name => name, get: () => ({
 assert.match((await run("scan", "", {})).text, /belum tersedia/);
 assert.match((await run("scan", "", { URLSCAN_API_KEY: "fixture" })).text, /izin penggunaan/);
 assert.match((await run("candidates", "", { URLSCAN_API_KEY: "fixture" })).text, /izin penggunaan/);
-const reputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture" });
+const deniedReputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture" });
+assert.match(deniedReputation.text, /dijeda/);
+const reputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture", GOOGLE_SAFE_BROWSING_USE_AUTHORIZED: "true" });
 assert.match(reputation.text, /SOCIAL_ENGINEERING/);
 assert.match(reputation.text, /berpotensi berbahaya/);
 assert.match(reputation.text, /safe-browsing\/v4\/advisory/);
