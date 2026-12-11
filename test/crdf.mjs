@@ -60,4 +60,18 @@ const bulkCode = crdfCallback(added.markup.inline_keyboard[0][0].callback_data).
 assert.match((await run("confirm", bulkCode, enabled)).text, /sudah tercatat/);
 assert.match((await run("add", Array.from({ length: 250 }, (_, i) => url + i).join("\n"))).text, /250 URL unik/);
 assert.match((await run("cancel")).text, /dibatalkan/);
+const many = [url, ...Array.from({ length: 8 }, (_, i) => url + i + "/" + "a".repeat(950))];
+values.set("history:11", [{ ref, urls: many }]);
+values.set("latest:11", { ref: "DifferentReference", urls: [second] });
+values.set("request-times", []);
+const pageOne = await run("status", ref);
+assert.match(pageOne.text, /1\/9/);
+assert.match(pageOne.text, /Dalam antrean/);
+assert.match(pageOne.text, /URL belum terverifikasi/);
+const next = pageOne.markup.inline_keyboard.flat().find(button => button.text === "Berikutnya");
+assert.equal(crdfCallback(next.callback_data), "/crdf_status " + ref + " 2");
+const pageTwo = await run("status", ref + " 2");
+assert.match(pageTwo.text, /Halaman 2\//);
+assert.doesNotMatch(pageTwo.text, /Dalam antrean/);
+assert.ok(pageTwo.text.length < 4096);
 console.log("PASS: locked CRDF, pre-existing receipt, exact approval, duplicate confirmation, authenticated status");

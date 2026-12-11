@@ -13,6 +13,8 @@ export function crdfCommand(text) {
 }
 
 export function crdfCallback(data) {
+  const status = /^crdf:status:([A-Za-z0-9]{1,48})(?::([1-9]\d{0,2}))?$/.exec(data);
+  if (status) return "/crdf_status " + status[1] + (status[2] ? " " + status[2] : "");
   const action = /^crdf:(status|history|quota|cancel)$/.exec(data);
   if (action) return "/crdf_" + action[1];
   const match = /^crdf:confirm:([0-9a-f-]{36})$/.exec(data);
@@ -65,7 +67,7 @@ function failure(result) {
   return "HTTP " + result.http + (detail[result.http] ? " — " + detail[result.http] : "") + "." + retryAfter;
 }
 
-async function readStatus(storage, env, receipt) {
+async function readStatus(storage, env, receipt, requestedPage = 1) {
   if (!receipt) return { text: "Belum ada pengajuan CRDF." };
   if (!receipt.ref) return { text: "Penerimaan CRDF belum terkonfirmasi. " + failure(receipt) + " Pengiriman ulang dikunci." };
   if (!env.CRDF_API_KEY) return { text: "Key CRDF belum tersedia untuk membaca status." };
@@ -75,27 +77,54 @@ async function readStatus(storage, env, receipt) {
     return { text: "Status CRDF belum terverifikasi. " + failure(result) };
   }
   const urls = receipt.urls ?? [receipt.url];
-  const items = new Map((Array.isArray(data.urls_arr) ? data.urls_arr : []).map(item => [item.url, item]));
+  const items = new Map((Array.isArray(data.urls_arr) ? data.urls_arr : [])
+    .filter(item => typeof item?.url === "string").map(item => [item.url, item]));
   const listed = new Set(Array.isArray(data.urls) ? data.urls : []);
-  const item = items.get(urls[0]);
   const matches = urls.filter(url => items.has(url) || listed.has(url)).length;
   const states = { wait: "Dalam antrean", pending: "Menunggu", accepted: "Diterima untuk pemrosesan",
     rejected: "Ditolak", error: "Gagal diproses" };
   const verdicts = { whitelisted: "Dalam daftar izin", malicious: "Berbahaya", suspicious: "Mencurigakan",
     clean: "Bersih", deleted: "Dihapus", nothing: "Belum ada putusan", pending: "Belum ada putusan" };
-  const keyboard = [[{ text: "Perbarui Status CRDF", callback_data: "crdf:status" }]];
+  const keyboard = [];
   try {
     const link = new URL(data.report_url ?? receipt.reportUrl);
     if (link.origin === "https://threatcenter.crdf.fr" && link.pathname === "/submit_url.php" &&
         link.searchParams.get("ref") === receipt.ref) keyboard.unshift([{ text: "Buka Hasil CRDF", url: link.href }]);
   } catch { /* A status receipt can be useful without a browser link. */ }
-  return { text: "CRDF PRODUCTION · HTTP 200\nReferensi: " + receipt.ref +
+  const heading = "CRDF PRODUCTION · HTTP 200\nReferensi: " + receipt.ref +
     "\nPengajuan: " + (data.state === true ? "Pemrosesan selesai" : data.state === false ? "Belum selesai" : "Belum diketahui") +
-    "\nURL tercantum: " + (urls.length > 1 ? matches + "/" + urls.length :
-      (matches ? urls[0] : "Belum terverifikasi") +
+    "\nURL tercantum: " + matches + "/" + urls.length;
+  const lines = urls.map((url, index) => {
+    if (!items.has(url) && !listed.has(url)) return (index + 1) + ". " + url + "\nURL belum terverifikasi pada respons CRDF.";
+    const item = items.get(url);
+    return (index + 1) + ". " + url +
       "\nStatus URL: " + (Object.hasOwn(states, item?.state) ? states[item.state] : "Belum diketahui") +
-      "\nPutusan: " + (Object.hasOwn(verdicts, item?.verdict) ? verdicts[item.verdict] : "Belum diketahui")),
-    markup: { inline_keyboard: keyboard } };
+      "\nPutusan: " + (Object.hasOwn(verdicts, item?.verdict) ? verdicts[item.verdict] : "Belum diketahui");
+  });
+  const pages = [];
+  let page = "";
+  for (const line of lines) {
+    if (page.length + line.length + 2 > 3400) {
+      pages.push(page);
+      page = "";
+    }
+    page += "\n\n" + line;
+  }
+  pages.push(page);
+  if (requestedPage > pages.length) return { text: "Halaman tidak tersedia. Total halaman status CRDF: " + pages.length + "." };
+  const prefix = "crdf:status:" + receipt.ref + ":";
+  if (receipt.ref.length <= 48) {
+    if (pages.length > 1) {
+      const navigation = [];
+      if (requestedPage > 1) navigation.push({ text: "Sebelumnya", callback_data: prefix + (requestedPage - 1) });
+      if (requestedPage < pages.length) navigation.push({ text: "Berikutnya", callback_data: prefix + (requestedPage + 1) });
+      keyboard.push(navigation);
+    }
+    keyboard.push([{ text: "Perbarui Status CRDF", callback_data: prefix + requestedPage }]);
+  }
+  return { text: heading + (pages.length > 1 ? "\nHalaman " + requestedPage + "/" + pages.length +
+    "\n/crdf_status " + receipt.ref + " <halaman>" : "") + pages[requestedPage - 1],
+    ...(keyboard.length && { markup: { inline_keyboard: keyboard } }) };
 }
 
 export async function crdfApprovalDigest(url) {
@@ -147,9 +176,11 @@ export async function processCrdf(storage, { adminId, command, argument, prepare
   if (command === "status") {
     const latest = await storage.get("latest:" + adminId);
     if (!argument) return readStatus(storage, env, latest ?? prior);
+    const parsed = /^([A-Za-z0-9]{1,80})(?:\s+([1-9]\d{0,2}))?$/.exec(argument);
+    if (!parsed) return { text: "Gunakan /crdf_status [referensi] [halaman]." };
     const history = await storage.get("history:" + adminId) ?? [];
-    const selected = [latest, ...history, prior].find(receipt => receipt?.ref === argument);
-    return selected ? readStatus(storage, env, selected) : { text: "Referensi tidak ditemukan di riwayat CRDF." };
+    const selected = [latest, ...history, prior].find(receipt => receipt?.ref === parsed[1]);
+    return selected ? readStatus(storage, env, selected, Number(parsed[2] ?? 1)) : { text: "Referensi tidak ditemukan di riwayat CRDF." };
   }
   if (command === "history") {
     const history = await storage.get("history:" + adminId) ?? [];
@@ -234,7 +265,7 @@ export async function processCrdf(storage, { adminId, command, argument, prepare
     }
     const hold = await brandHold(env, adminId, approvedUrls);
     if (hold) return { text: hold };
-    const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString(),
+    const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString(), attemptId: id,
       ...(telegramApproval && { evidence: draft.evidence, owner: adminId }) };
     await txn.put(id, attempt);
     for (const key of perUrl) await txn.put(key, id);
@@ -255,7 +286,7 @@ export async function processCrdf(storage, { adminId, command, argument, prepare
       for (const key of perUrl) await txn.delete(key);
       const replacement = await txn.get(draftKey);
       if (!replacement) await txn.put(draftKey, approvedDraft);
-      if ((await txn.get("latest:" + adminId))?.startedAt === action.attempt.startedAt) {
+      if ((await txn.get("latest:" + adminId))?.attemptId === action.post.id) {
         const history = await txn.get("history:" + adminId) ?? [];
         if (history.length) await txn.put("latest:" + adminId, history[0]);
         else await txn.delete("latest:" + adminId);
@@ -263,9 +294,12 @@ export async function processCrdf(storage, { adminId, command, argument, prepare
       return;
     }
     await txn.put(action.post.id, receipt);
-    await txn.put("latest:" + adminId, receipt);
     const history = await txn.get("history:" + adminId) ?? [];
-    await txn.put("history:" + adminId, [receipt, ...history].slice(0, 10));
+    if ((await txn.get("latest:" + adminId))?.attemptId === action.post.id) {
+      await txn.put("latest:" + adminId, receipt);
+    }
+    await txn.put("history:" + adminId, [receipt, ...history]
+      .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)).slice(0, 10));
   });
   if (result.localLimit) return { text: failure(result) + " Draf dapat dikonfirmasi kembali secara manual." };
   return ref ? { text: "CRDF menerima pengajuan · HTTP " + result.http + "\nReferensi: " + ref,

@@ -35,6 +35,8 @@ export function productionReasonReply(message) {
 export function productionCallback(data) {
   if (data === "netcraft:gmail:back") return "/menu";
   if (data === "netcraft:prod_status") return "/prod_status";
+  const status = /^netcraft:prod_status:([A-Za-z0-9_-]{16,43})$/.exec(data);
+  if (status) return "/prod_status " + status[1];
   if (data === "netcraft:prod_history") return "/prod_history";
   if (data === "netcraft:prod_cancel") return "/prod_cancel";
   const gmail = /^netcraft:gmail:(list|pick|add|delete|default|back)(?::(\d{1,10}))?$/.exec(data);
@@ -178,7 +180,8 @@ function isReceipt(value) {
 function reportButtons(uuid) {
   return { inline_keyboard: [
     ...(uuid ? [[{ text: "Cek Hasil di Netcraft", url: reportOrigin + "/submission/" + uuid }]] : []),
-    [{ text: "Perbarui Status", callback_data: "netcraft:prod_status" }]
+    ...(!uuid || uuid.length <= 43 ? [[{ text: "Perbarui Status", callback_data: uuid
+      ? "netcraft:prod_status:" + uuid : "netcraft:prod_status" }]] : [])
   ] };
 }
 

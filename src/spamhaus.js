@@ -12,6 +12,8 @@ export function spamhausCommand(text) {
 }
 
 export function spamhausCallback(data) {
+  const status = /^spamhaus:status:([a-z0-9-]{16,48})$/i.exec(data);
+  if (status) return "/spamhaus_status " + status[1];
   if (data === "spamhaus:status") return "/spamhaus_status";
   if (data === "spamhaus:history") return "/spamhaus_history";
   if (data === "spamhaus:cancel") return "/spamhaus_cancel";
@@ -64,6 +66,9 @@ function outcome(http) {
 }
 
 const statusButton = { inline_keyboard: [[{ text: "Perbarui Status Spamhaus", callback_data: "spamhaus:status" }]] };
+const itemStatusButton = id => id.length <= 48 ? { inline_keyboard: [[{
+  text: "Perbarui Status Spamhaus", callback_data: "spamhaus:status:" + id
+}]] } : undefined;
 
 export async function processSpamhaus(storage, { adminId, command, argument, prepared }, env) {
   const draftKey = "draft:" + adminId;
@@ -91,20 +96,28 @@ export async function processSpamhaus(storage, { adminId, command, argument, pre
       "Tidak ada laporan URL pada halaman terbaru Spamhaus." };
   }
   if (command === "status") {
-    const receipt = await storage.get(latestKey) ?? prior;
-    if (!receipt) return { text: "Belum ada pengajuan Spamhaus." };
-    if (!receipt.id) return { text: "Penerimaan belum terkonfirmasi. " + outcome(receipt.http) + " Pengiriman ulang dikunci." };
+    if (argument && !idPattern.test(argument)) return { text: "Gunakan /spamhaus_status [ID laporan]." };
+    const last = await storage.get(latestKey) ?? prior;
+    const receipt = argument ? [last, prior].find(item => item?.id === argument) : last;
+    if (!argument && !receipt) return { text: "Belum ada pengajuan Spamhaus." };
+    if (!argument && !receipt.id) return { text: "Penerimaan belum terkonfirmasi. " + outcome(receipt.http) + " Pengiriman ulang dikunci." };
+    const id = argument || receipt.id;
     if (!env.SPAMHAUS_API_KEY) return { text: "Key Spamhaus belum tersedia." };
     if ((await storage.get("backoff") ?? 0) > Date.now()) return { text: "Jeda permintaan Spamhaus masih berlaku." };
     const answer = await request(storage, env, "/submissions/list?items=100&page=1");
-    const row = Array.isArray(answer.data) && answer.data.find(item => item?.id === receipt.id);
-    if (answer.http !== 200 || !row || row.source?.object !== receipt.url) return {
-      text: "Status belum terverifikasi pada halaman terbaru Spamhaus. " + outcome(answer.http), markup: statusButton };
+    const row = Array.isArray(answer.data) && answer.data.find(item => item?.id === id);
+    const verifiedUrl = row?.source?.object;
+    let validUrl = false;
+    try { validUrl = typeof verifiedUrl === "string" && productionUrl(new URL(verifiedUrl)).length <= 1200; }
+    catch { /* Malformed or nonpublic URL. */ }
+    const markup = itemStatusButton(id);
+    if (answer.http !== 200 || !validUrl || (receipt ? verifiedUrl !== receipt.url : row.submission_type !== "url")) return {
+      text: "Status belum terverifikasi pada halaman terbaru Spamhaus. " + outcome(answer.http), markup };
     const listed = Array.isArray(row.listed) && row.listed.filter(value => typeof value === "string").slice(0, 20).join(", ");
-    return { text: "SPAMHAUS PRODUCTION · HTTP 200\nID: " + receipt.id + "\nURL tercantum: " + receipt.url +
+    return { text: "SPAMHAUS PRODUCTION · HTTP 200\nID: " + id + "\nURL tercantum: " + verifiedUrl +
       "\nKategori: " + (row.threat_type === "phish" ? "Phishing" : "Belum diketahui") +
       "\nListing: " + (listed || "Belum ada listing yang dilaporkan") +
-      "\nPemeriksaan terakhir: " + (row.last_check || "Belum dilaporkan"), markup: statusButton };
+      "\nPemeriksaan terakhir: " + (row.last_check || "Belum dilaporkan"), markup };
   }
   const reviewed = command === "confirm" ? await storage.get(draftKey) : null;
   const digest = reviewed?.code ? await spamhausApprovalDigest(reviewed.url, reviewed.reason) : null;

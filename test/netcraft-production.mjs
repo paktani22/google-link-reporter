@@ -181,7 +181,7 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
   assert.match(accepted.text, /UUID: NetcraftProductionFixture/);
   assert.doesNotMatch(accepted.group, /NetcraftProductionFixture|reporter@gmail.com/);
   assert.equal(accepted.markup.inline_keyboard[0][0].url, "https://report.netcraft.com/submission/" + uuid);
-  assert.equal(accepted.markup.inline_keyboard[1][0].callback_data, "netcraft:prod_status");
+  assert.equal(productionCallback(accepted.markup.inline_keyboard[1][0].callback_data), "/prod_status " + uuid);
   assert.match((await run("status", "", 13)).text, /Belum ada/);
   const result = await run("status");
   assert.match(result.text, /Status pengajuan: Sedang diperiksa/);

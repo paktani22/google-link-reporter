@@ -5,6 +5,7 @@ const url = "https://fixture.spamhaus-mock.com/";
 const evidenceUrl = "https://github.com/openphish/public_feed/blob/main/feed.txt";
 const reason = "Alasan fixture untuk pengujian lokal.";
 const id = "12ad89be-ab12-40a2-bf8b-703a9d567980";
+const oldId = "12ad89be-ab12-40a2-bf8b-703a9d567981";
 const values = new Map();
 let queue = Promise.resolve();
 const storage = {
@@ -25,7 +26,8 @@ globalThis.fetch = async (target, init) => {
     return Response.json({ id, source: { object: url } });
   }
   assert.match(target, /\/submissions\/list\?items=100&page=1$/);
-  return Response.json([{ id, threat_type: "phish", source: { object: url }, listed: null, last_check: null }]);
+  return Response.json([{ id, threat_type: "phish", source: { object: url }, listed: null, last_check: null },
+    { id: oldId, submission_type: "url", threat_type: "phish", source: { object: url + "older" }, listed: ["DBL"] }]);
 };
 const enabled = { SPAMHAUS_API_KEY: "mock-key", SPAMHAUS_PRODUCTION_ENABLED: "true" };
 async function approve(candidate, source = evidenceUrl) {
@@ -46,6 +48,9 @@ const results = await Promise.all([run("confirm", code, approved), run("confirm"
 assert.equal(posts, 1);
 assert.ok(results.some(result => result.text.includes(id)));
 assert.match((await run("status")).text, /Belum ada listing/);
+const older = await run("status", oldId);
+assert.match(older.text, /Listing: DBL/);
+assert.equal(spamhausCallback(older.markup.inline_keyboard[0][0].callback_data), "/spamhaus_status " + oldId);
 await run("report", url + "two");
 const second = await run("reason", reason);
 const nextCode = spamhausCallback(second.markup.inline_keyboard[0][0].callback_data).split(" ")[1];
