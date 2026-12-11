@@ -3,6 +3,7 @@ import { productionCallback, productionCommand, productionHelp, productionReason
 import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 import { brandCommand, processBrand } from "./brand-protection.js";
+import { analysisCallback, analysisCommand, processAnalysis } from "./threat-analysis.js";
 
 const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
@@ -11,6 +12,7 @@ const serviceMenu = { inline_keyboard: [
   [{ text: "Riwayat Spamhaus", callback_data: "spamhaus:history" }, { text: "Riwayat Netcraft", callback_data: "netcraft:prod_history" }],
   [{ text: "📧 Daftar Gmail", callback_data: "netcraft:gmail:list" }, { text: "Kuota CRDF", callback_data: "crdf:quota" }],
   [{ text: "🛡 Perlindungan Domain Resmi", callback_data: "brand:official" }, { text: "📋 Daftar Nama Situs", callback_data: "brand:list" }],
+  [{ text: "🔍 Cari & Analisis Situs", callback_data: "threat:home" }],
   [{ text: "Panduan penggunaan", callback_data: "menu:help" }]
 ] };
 function serviceStatus(env) {
@@ -327,6 +329,11 @@ export class TelegramUpdate {
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/analysis") {
+      const input = await request.json();
+      if (!isNetcraftAdmin(this.env, input.adminId)) return new Response(null, { status: 403 });
+      return Response.json(await processAnalysis(this.storage, this.env, input));
+    }
     if (path === "/brand") {
       const input = await request.json();
       if (!isNetcraftAdmin(this.env, input.adminId)) return new Response(null, { status: 403 });
@@ -382,7 +389,7 @@ export default {
 
     const callback = update?.callback_query;
     const callbackCommand = typeof callback?.id === "string" &&
-      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data) ?? spamhausCallback(callback.data) ??
+      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data) ?? spamhausCallback(callback.data) ?? analysisCallback(callback.data) ??
         (/^brand:(official|list)$/.test(callback.data) ? "/brand_" + callback.data.slice(6) : null) ??
         (/^menu:(home|crdf|netcraft|spamhaus|create|status|help)$/.test(callback.data) ? "/menu " + callback.data.slice(5) : null));
     const message = callbackCommand
@@ -416,11 +423,54 @@ export default {
   }
 };
 
+async function callObject(env, name, path, input) {
+  const id = env.TELEGRAM_UPDATES.idFromName(name);
+  const response = await env.TELEGRAM_UPDATES.get(id).fetch("https://updates" + path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input)
+  });
+  if (!response.ok) throw new Error("Storage request failed");
+  return response.json();
+}
+
+function callProvider(env, service, input) {
+  return service === "netcraft"
+    ? callObject(env, "netcraft:production:stage-3a", "/netcraft-production", input)
+    : callObject(env, service + ":production:v1", "/" + service, input);
+}
+
 async function handleMessage(message, env) {
   const reply = text => telegram(env, message.chat.id, text);
   const text = message.text.trim();
   const adminId = message.from?.id;
   const sandboxAdmin = env.NETCRAFT_SANDBOX_ENABLED === "true" && isNetcraftAdmin(env, adminId);
+  const analysis = analysisCommand(text);
+  if (analysis) {
+    if (!isNetcraftAdmin(env, adminId)) return reply("Analisis pasif tersedia untuk admin.");
+    try {
+      if (env.URLSCAN_API_KEY && (["scan", "phish", "refresh"].includes(analysis.command) ||
+          (analysis.command === "check" && analysis.argument))) {
+        await reply("Memulai pemeriksaan arsip URLScan. Ringkasan akan menampilkan cakupan dan kendala.");
+      }
+      const result = await callObject(env, "brand:protection:v1", "/analysis", { ...analysis, adminId });
+      if (result.draft) {
+        const { service, url, ...prepared } = result.draft;
+        const data = await callProvider(env, service, { command: "prepare", adminId, argument: url, prepared });
+        for (const page of data.messages ?? []) {
+          if (!await reply(page)) return reply("Ringkasan draf belum lengkap. Jangan konfirmasi draf ini.");
+        }
+        return telegram(env, message.chat.id, data.text, data.markup);
+      }
+      if (result.viewDrafts) {
+        const drafts = await Promise.all(["netcraft", "crdf", "spamhaus"].map(service =>
+          callProvider(env, service, { command: "view", adminId })));
+        return telegram(env, message.chat.id, drafts.map(draft => draft.text).join("\n"),
+          { inline_keyboard: [[{ text: "Kembali", callback_data: "threat:home" }]] });
+      }
+      return telegram(env, message.chat.id, result.text, result.markup);
+    } catch {
+      return reply("Analisis belum dapat diselesaikan. Coba lihat riwayat atau kuota sebelum mengulang.");
+    }
+  }
   const brand = brandCommand(text);
   if (brand) {
     if (!isNetcraftAdmin(env, adminId)) return reply("Perlindungan merek tersedia untuk admin.");
@@ -455,16 +505,8 @@ async function handleMessage(message, env) {
       return;
     }
     try {
-      const object = env.TELEGRAM_UPDATES.idFromName(crdf ? "crdf:production:v1" :
-        spamhaus ? "spamhaus:production:v1" : "netcraft:production:stage-3a");
-      const route = crdf ? "crdf" : spamhaus ? "spamhaus" : "netcraft-production";
-      const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/" + route, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...production, adminId })
-      });
-      if (!result.ok) throw new Error("Production storage failed");
-      const { text: resultText, group, markup, messages = [], ignored } = await result.json();
+      const { text: resultText, group, markup, messages = [], ignored } = await callProvider(env,
+        crdf ? "crdf" : spamhaus ? "spamhaus" : "netcraft", { ...production, adminId });
       if (!ignored) {
         for (const page of messages) {
           if (!await reply(page)) {

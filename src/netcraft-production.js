@@ -212,7 +212,7 @@ async function readReport(report) {
     markup: reportButtons(report.uuid) };
 }
 
-export async function processProduction(storage, { adminId, command, argument, reference }, env) {
+export async function processProduction(storage, { adminId, command, argument, reference, prepared }, env) {
   const key = "draft:" + adminId;
   // Only drafts using the current form can match a new external approval.
   const reviewed = command === "confirm" && await storage.get(key);
@@ -225,6 +225,8 @@ export async function processProduction(storage, { adminId, command, argument, r
     const draft = await txn.get(key);
     const legacy = await txn.get("attempt");
     const report = operational ? null : legacy;
+    if (command === "view") return { text: draft ? "Netcraft · " + (draft.urls ?? [draft.url]).length + " URL · " +
+      (draft.reason ? "alasan tersedia" : "menunggu alasan") : "Netcraft · belum ada draf." };
     if (command === "reason-text" && (!draft || ![1, 2].includes(draft.form) || draft.reason || report)) return { ignored: true };
     if (command === "reason-reply" && draft?.reference !== reference) {
       return { text: "Pesan ini merujuk ke draf lama. Gunakan draf terbaru atau /prod_reason." };
@@ -262,13 +264,23 @@ export async function processProduction(storage, { adminId, command, argument, r
       await txn.delete(key);
       return { text: "Draf Production dibatalkan." };
     }
-    if (command === "report") {
+    if (command === "report" || command === "prepare") {
       let urls;
       try { urls = parseUrls(argument); }
       catch (error) { return { text: error.message }; }
       const reference = crypto.randomUUID();
       const hold = await brandHold(env, adminId, urls);
       if (hold) return { text: hold };
+      if (command === "prepare") {
+        if (draft) return { text: "Draf Netcraft masih aktif. Selesaikan atau batalkan dahulu dengan /prod_cancel." };
+        const source = evidenceSource(prepared?.evidence ?? "", urls);
+        if (urls.length !== 1 || !source || !prepared?.reason || prepared.reason.length > 1200) {
+          return { text: "Bukti kandidat Netcraft belum memenuhi syarat." };
+        }
+        await txn.put(key, { urls, form: 2, reference, reason: prepared.reason,
+          evidence: { url: source, at: Date.now() } });
+        return manageGmail(txn, await gmailDirectory(txn, env), adminId, "pick", "", env);
+      }
       await txn.put(key, { urls, form: 2, reference });
       return { text: "Draf Production dibuat untuk " + urls.length + " URL unik.\n" + reasonPrompt + "\nDraf: " + reference,
         markup: { force_reply: true, input_field_placeholder: "Alasan faktual" } };

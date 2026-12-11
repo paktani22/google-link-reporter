@@ -65,10 +65,15 @@ function outcome(http) {
 
 const statusButton = { inline_keyboard: [[{ text: "Perbarui Status Spamhaus", callback_data: "spamhaus:status" }]] };
 
-export async function processSpamhaus(storage, { adminId, command, argument }, env) {
+export async function processSpamhaus(storage, { adminId, command, argument, prepared }, env) {
   const draftKey = "draft:" + adminId;
   const latestKey = "latest:" + adminId;
   const telegramApproval = env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true";
+  if (command === "view") {
+    const draft = await storage.get(draftKey);
+    return { text: draft ? "Spamhaus · 1 URL · " + (draft.reason ? "alasan tersedia" : "menunggu alasan") :
+      "Spamhaus · belum ada draf." };
+  }
   let prior;
   try {
     const stored = JSON.parse(env.SPAMHAUS_VERIFIED_TEST_RECEIPT ?? "null");
@@ -108,7 +113,7 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
       await txn.delete(draftKey);
       return { text: "Draf Spamhaus dibatalkan." };
     }
-    if (command === "report") {
+    if (command === "report" || command === "prepare") {
       let url;
       try {
         if (argument.length > 1200 || /\s/.test(argument) || !/^https?:\/\//i.test(argument)) throw new Error();
@@ -117,6 +122,20 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
       } catch { return { text: "Masukkan satu URL HTTP(S) publik untuk Spamhaus." }; }
       const hold = await brandHold(env, adminId, [url]);
       if (hold) return { text: hold };
+      if (command === "prepare") {
+        if (await txn.get(draftKey)) return { text: "Draf Spamhaus masih aktif. Selesaikan atau batalkan dahulu dengan /spamhaus_cancel." };
+        const source = evidenceSource(prepared?.evidence ?? "", [url]);
+        if (!source || !prepared?.reason || prepared.reason.length > 3999) {
+          return { text: "Bukti kandidat Spamhaus belum memenuhi syarat." };
+        }
+        const evidence = { url: source, at: Date.now() };
+        const code = crypto.randomUUID();
+        await txn.put(draftKey, { url, evidence, code, reason: prepared.reason });
+        return { messages: ["Draf Spamhaus · Phishing\nURL: " + url, "Alasan:\n" + prepared.reason],
+          text: "Bukti: " + source + "\nTinjau bukti dan draf sebelum mengonfirmasi.",
+          markup: { inline_keyboard: [[{ text: "Konfirmasi Spamhaus", callback_data: "spamhaus:confirm:" + code },
+            { text: "Batalkan", callback_data: "spamhaus:cancel" }]] } };
+      }
       await txn.put(draftKey, { url });
       return { text: "Draf dibuat. Gunakan /spamhaus_reason dengan alasan phishing yang faktual." };
     }

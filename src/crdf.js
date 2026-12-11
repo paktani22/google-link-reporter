@@ -136,7 +136,7 @@ function externallyApproved(env, digest, urls, now) {
   } catch { return false; }
 }
 
-export async function processCrdf(storage, { adminId, command, argument }, env) {
+export async function processCrdf(storage, { adminId, command, argument, prepared }, env) {
   const draftKey = "draft:" + adminId;
   const telegramApproval = env.CRDF_OPERATIONAL_ENABLED === "true" && env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true";
   let prior;
@@ -166,6 +166,10 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
     return { text: "Kuota CRDF dari API resmi\nMenit: " + (windows.minute?.remaining ?? "?") + "/" +
       (windows.minute?.limit ?? "?") + "\nHari: " + (windows.day?.remaining ?? "?") + "/" + (windows.day?.limit ?? "?") };
   }
+  if (command === "view") {
+    const draft = await storage.get(draftKey);
+    return { text: draft ? "CRDF · " + (draft.urls ?? [draft.url]).length + " URL" : "CRDF · belum ada draf." };
+  }
   const approvedDraft = command === "confirm" && codePattern.test(argument) ? await storage.get(draftKey) : null;
   const approvedUrls = approvedDraft?.urls ?? (approvedDraft?.url ? [approvedDraft.url] : []);
   const approvedDigest = approvedUrls.length ? await crdfApprovalDigest(approvedUrls) : null;
@@ -175,7 +179,7 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       await txn.delete(draftKey);
       return { text: "Draf CRDF dibatalkan." };
     }
-    if (command === "report" || command === "add") {
+    if (command === "report" || command === "add" || command === "prepare") {
       const existing = command === "add" ? await txn.get(draftKey) : null;
       if (command === "add" && !existing) return { text: "Buat draf dahulu dengan /crdf_report." };
       const urls = new Set(existing?.urls ?? (existing?.url ? [existing.url] : []));
@@ -195,6 +199,14 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       const code = crypto.randomUUID();
       const hold = await brandHold(env, adminId, [...urls]);
       if (hold) return { text: hold };
+      if (command === "prepare") {
+        if (await txn.get(draftKey)) return { text: "Draf CRDF masih aktif. Selesaikan atau batalkan dahulu dengan /crdf_cancel." };
+        const source = evidenceSource(prepared?.evidence ?? "", [...urls]);
+        if (!source) return { text: "Bukti kandidat CRDF belum memenuhi syarat." };
+        const evidence = { url: source, at: Date.now() };
+        await txn.put(draftKey, { urls: [...urls], code, evidence });
+        return draftPreview([...urls], code, telegramApproval, evidence);
+      }
       await txn.put(draftKey, { urls: [...urls], code });
       return draftPreview([...urls], code, telegramApproval);
     }

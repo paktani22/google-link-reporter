@@ -9,7 +9,7 @@ export const brandMenu = { inline_keyboard: [
 ] };
 
 export function brandCommand(text) {
-  const m = /^\/brand(?:_(list|official|add|rename|remove|allow|revoke|review))?(?:@GoogleLinkReporter2026_bot)?(?:\s+([^\n]*))?$/i.exec(text);
+  const m = /^\/brand(?:_(list|official|add|rename|remove|allow|revoke|review|challenge|verify))?(?:@GoogleLinkReporter2026_bot)?(?:\s+([^\n]*))?$/i.exec(text);
   return m && { command: m[1]?.toLowerCase() ?? "list", argument: m[2]?.trim() ?? "" };
 }
 
@@ -17,7 +17,7 @@ function hostMatches(host, root) {
   return host === root || host.endsWith("." + root);
 }
 
-async function registry(storage) {
+export async function registry(storage) {
   return await storage.get(registryKey) ?? { names: defaults, domains: [], reviews: [] };
 }
 
@@ -54,10 +54,11 @@ export async function processBrand(storage, { adminId, command, argument }, cano
       "\n/brand_add <nama>\n/brand_rename <lama> <baru>\n/brand_remove <nama>" :
       "Domain resmi yang dikonfirmasi admin\n" + (state.domains.slice(0, 25).map(x => x.brand + " · " + x.host).join("\n") || "Belum ada domain dengan bukti kepemilikan.") +
       (state.domains.length > 25 ? "\nTotal " + state.domains.length + " domain. Maksimal 25 ditampilkan." : "") +
-      "\n/brand_allow <nama> <domain> <URL bukti HTTPS> setelah memeriksa bukti kepemilikan.\n/brand_revoke <domain>\n" +
+      "\nGunakan /brand_challenge <nama> <domain> untuk verifikasi DNS atau /brand_allow <nama> <domain> <URL bukti HTTPS> setelah peninjauan manual.\n/brand_revoke <domain>\n" +
       "/brand_review <URL target> <URL bukti HTTPS> setelah memverifikasi target bukan milik merek; berlaku satu jam dan tidak menggantikan bukti phishing.";
     return { text, markup: brandMenu };
   }
+  if (command === "challenge" || command === "verify") return verifyDns(storage, { adminId, command, argument });
   return storage.transaction(async txn => {
     const state = await registry(txn);
     const args = argument.split(/\s+/);
@@ -98,6 +99,50 @@ export async function processBrand(storage, { adminId, command, argument }, cano
     } else return { text: "Perintah perlindungan merek tidak dikenal." };
     await txn.put(registryKey, state);
     return { text: "Perubahan pemeriksaan merek disimpan.", markup: brandMenu };
+  });
+}
+
+async function verifyDns(storage, { adminId, command, argument }) {
+  const parts = argument.split(/\s+/);
+  const input = parts.at(-1)?.toLowerCase();
+  const domain = parseHttps("https://" + input);
+  if (!domain || domain.hostname !== input || parts.length !== (command === "challenge" ? 2 : 1)) {
+    return { text: "Gunakan /brand_challenge <nama> <domain> atau /brand_verify <domain>." };
+  }
+  const host = domain.hostname;
+  const dnsName = "_google-link-reporter." + host;
+  const key = "brand:dns:" + adminId;
+  if (command === "challenge") {
+    const brand = parts[0].toUpperCase();
+    if (!(await registry(storage)).names.includes(brand)) return { text: "Merek belum terdaftar." };
+    const token = "glr=" + crypto.randomUUID();
+    await storage.put(key, { host, brand, token, until: Date.now() + 86400000 });
+    return { text: "Pasang TXT pada " + dnsName + "\nNilai: " + token +
+      "\nSetelah DNS tersedia, jalankan /brand_verify " + host + ". Tantangan berlaku 24 jam." };
+  }
+  const pending = await storage.get(key);
+  if (!pending || pending.host !== host || pending.until <= Date.now()) return { text: "Tantangan DNS tidak tersedia atau kedaluwarsa." };
+  const proof = "https://dns.google/resolve?" + new URLSearchParams({ name: dnsName, type: "TXT" });
+  let verified = false;
+  try {
+    const response = await fetch(proof, { redirect: "error", signal: AbortSignal.timeout(4000) });
+    const data = response.ok ? await response.json() : null;
+    verified = data?.Status === 0 && Array.isArray(data.Answer) &&
+      data.Answer.some(row => row.type === 16 && row.name?.toLowerCase() === dnsName + "." && row.data === '"' + pending.token + '"');
+  } catch { return { text: "Resolver DNS belum dapat diperiksa. Coba lagi setelah DNS tersedia." }; }
+  if (!verified) return { text: "TXT yang cocok belum ditemukan. Pastikan nama dan nilai sama dengan tantangan." };
+  return storage.transaction(async txn => {
+    const current = await txn.get(key);
+    const state = await registry(txn);
+    if (current?.token !== pending.token || current.until <= Date.now() || !state.names.includes(pending.brand)) {
+      return { text: "Tantangan DNS atau daftar merek berubah. Mulai verifikasi baru." };
+    }
+    if (state.domains.some(item => item.host === host)) return { text: "Domain sudah tercatat." };
+    if (state.domains.length >= 50) return { text: "Daftar perlindungan sudah mencapai 50 domain." };
+    state.domains.push({ brand: pending.brand, host, proof, at: Date.now(), adminId, method: "dns-txt" });
+    await txn.put(registryKey, state);
+    await txn.delete(key);
+    return { text: "Kontrol DNS terverifikasi dan domain ditambahkan ke perlindungan.", markup: brandMenu };
   });
 }
 
