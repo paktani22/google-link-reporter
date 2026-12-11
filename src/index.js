@@ -2,6 +2,7 @@ import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from 
 import { productionCallback, productionCommand, productionHelp, productionReasonReply, processProduction } from "./netcraft-production.js";
 import { gmailMenu } from "./netcraft-gmail.js";
 import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
+import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 
 const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
@@ -14,18 +15,21 @@ function serviceStatus(env) {
   const crdf = env.CRDF_API_KEY ? "akses Production terverifikasi" : "key belum tersedia";
   const sandbox = env.NETCRAFT_SANDBOX_ENABLED === "true" ? "Sandbox aktif" : "Sandbox terkunci";
   const dispatch = (enabled, approval) => enabled === "true" && Boolean(approval) ? "memerlukan konfirmasi admin" : "terkunci";
-  return "CRDF: " + crdf + ", pengiriman " + dispatch(env.CRDF_PRODUCTION_ENABLED, env.CRDF_APPROVED_SHA256) +
+  const spamhaus = env.SPAMHAUS_VERIFIED_TEST_RECEIPT ? "akses Production terverifikasi, pengiriman " +
+    dispatch(env.SPAMHAUS_PRODUCTION_ENABLED, env.SPAMHAUS_APPROVAL) : "menunggu verifikasi Production";
+  const crdfApproval = env.CRDF_OPERATIONAL_ENABLED === "true" ? env.CRDF_OPERATIONAL_APPROVAL : env.CRDF_APPROVED_SHA256;
+  return "CRDF: " + crdf + ", pengiriman " + dispatch(env.CRDF_PRODUCTION_ENABLED, crdfApproval) +
     ".\nNetcraft: " + sandbox + ", Production " +
     dispatch(env.NETCRAFT_PRODUCTION_ENABLED, env.NETCRAFT_OPERATIONAL_ENABLED === "true" ?
       env.NETCRAFT_OPERATIONAL_APPROVAL : env.NETCRAFT_PRODUCTION_APPROVED_SHA256) +
-    ".\nSpamhaus: menunggu verifikasi Production.";
+    ".\nSpamhaus: " + spamhaus + ".";
 }
 const serviceDetails = {
   crdf: crdfHelp,
   netcraft: "Netcraft Sandbox: /report dan /status. Production terkunci. " + productionHelp,
-  spamhaus: "Spamhaus menunggu login, API key, dan bukti pengiriman Production.",
-  create: "Pilih /crdf_report untuk draf CRDF atau /prod_report untuk draf Netcraft Production. Tempel satu URL per baris.",
-  status: "Pilih /crdf_status, /prod_status, atau /status untuk Sandbox Netcraft.",
+  spamhaus: spamhausHelp,
+  create: "Pilih /crdf_report, /prod_report, atau /spamhaus_report. Spamhaus menerima satu URL per pengajuan.",
+  status: "Pilih /crdf_status, /prod_status, /spamhaus_status, atau /status untuk Sandbox Netcraft.",
   help: "Konfirmasikan laporan hanya setelah persetujuan admin. CRDF menerima URL. Netcraft Production menerima URL dan alasan serta memakai Gmail yang dipilih."
 };
 
@@ -317,10 +321,10 @@ export class TelegramUpdate {
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/netcraft-production" || path === "/crdf") {
+    if (path === "/netcraft-production" || path === "/crdf" || path === "/spamhaus") {
       const input = await request.json();
       if (!isNetcraftAdmin(this.env, input.adminId)) return new Response(null, { status: 403 });
-      const process = path === "/crdf" ? processCrdf : processProduction;
+      const process = path === "/crdf" ? processCrdf : path === "/spamhaus" ? processSpamhaus : processProduction;
       return Response.json(await process(this.storage, input, this.env));
     }
     if (path === "/netcraft") {
@@ -367,7 +371,7 @@ export default {
 
     const callback = update?.callback_query;
     const callbackCommand = typeof callback?.id === "string" &&
-      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data) ??
+      typeof callback.data === "string" && (productionCallback(callback.data) ?? crdfCallback(callback.data) ?? spamhausCallback(callback.data) ??
         (/^menu:(home|crdf|netcraft|spamhaus|create|status|help)$/.test(callback.data) ? "/menu " + callback.data.slice(5) : null));
     const message = callbackCommand
       ? { chat: callback.message?.chat, from: callback.from, text: callbackCommand }
@@ -413,15 +417,18 @@ async function handleMessage(message, env) {
       section === "home" ? serviceMenu : { inline_keyboard: [[{ text: "Kembali ke menu utama", callback_data: "menu:home" }]] });
   }
   const crdf = crdfCommand(text);
-  const production = crdf ?? productionCommand(text) ?? productionReasonReply(message);
+  const spamhaus = spamhausCommand(text);
+  const production = crdf ?? spamhaus ?? productionCommand(text) ?? productionReasonReply(message);
   if (production) {
     if (!isNetcraftAdmin(env, adminId)) {
       await reply("Perintah Production tersedia untuk admin yang diizinkan.");
       return;
     }
     try {
-      const object = env.TELEGRAM_UPDATES.idFromName(crdf ? "crdf:production:v1" : "netcraft:production:stage-3a");
-      const result = await env.TELEGRAM_UPDATES.get(object).fetch(crdf ? "https://updates/crdf" : "https://updates/netcraft-production", {
+      const object = env.TELEGRAM_UPDATES.idFromName(crdf ? "crdf:production:v1" :
+        spamhaus ? "spamhaus:production:v1" : "netcraft:production:stage-3a");
+      const route = crdf ? "crdf" : spamhaus ? "spamhaus" : "netcraft-production";
+      const result = await env.TELEGRAM_UPDATES.get(object).fetch("https://updates/" + route, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...production, adminId })
@@ -440,7 +447,8 @@ async function handleMessage(message, env) {
       }
     } catch {
       console.error("Pemrosesan perintah Production gagal");
-      await reply("Perintah Production belum dapat diselesaikan. Periksa " + (crdf ? "/crdf_status" : "/prod_status") + " sebelum tindakan lain.");
+      await reply("Perintah Production belum dapat diselesaikan. Periksa " +
+        (crdf ? "/crdf_status" : spamhaus ? "/spamhaus_status" : "/prod_status") + " sebelum tindakan lain.");
     }
     return;
   }

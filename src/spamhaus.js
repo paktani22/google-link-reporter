@@ -1,0 +1,148 @@
+import { productionUrl } from "./netcraft-production.js";
+
+const base = "https://submit.spamhaus.org/portal/api/v1";
+const commands = /^\/spamhaus_(report|reason|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const idPattern = /^[a-z0-9-]{16,128}$/i;
+export const spamhausHelp = "Spamhaus admin: /spamhaus_report <satu URL>, /spamhaus_reason <alasan phishing>, /spamhaus_cancel, /spamhaus_status. Kategori yang didukung bot: phishing (phish).";
+
+export function spamhausCommand(text) {
+  const match = commands.exec(text);
+  return match && { command: match[1].toLowerCase(), argument: match[2]?.trim() ?? "" };
+}
+
+export function spamhausCallback(data) {
+  if (data === "spamhaus:status") return "/spamhaus_status";
+  if (data === "spamhaus:cancel") return "/spamhaus_cancel";
+  const match = /^spamhaus:confirm:([0-9a-f-]{36})$/.exec(data);
+  return match ? "/spamhaus_confirm " + match[1] : null;
+}
+
+export async function spamhausApprovalDigest(url, reason) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(["spamhaus-phish-v1", url, reason])));
+  return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
+}
+
+function externalApproval(env, digest, url, now) {
+  try {
+    const approval = JSON.parse(env.SPAMHAUS_APPROVAL ?? "null");
+    if (approval?.digest !== digest) return false;
+    const expiry = Date.parse(approval.expiresAt);
+    const evidence = new URL(approval.evidenceUrl);
+    return expiry > now && expiry <= now + 3600000 && evidence.protocol === "https:" &&
+      productionUrl(evidence) && evidence.hostname !== new URL(url).hostname;
+  } catch { return false; }
+}
+
+async function request(storage, env, path, payload) {
+  try {
+    const response = await fetch(base + path, {
+      method: payload ? "POST" : "GET", redirect: "manual", signal: AbortSignal.timeout(10000),
+      headers: { Authorization: "Bearer " + env.SPAMHAUS_API_KEY,
+        ...(payload && { "Content-Type": "application/json" }) },
+      ...(payload && { body: JSON.stringify(payload) })
+    });
+    const result = { http: response.status, retryAfter: response.headers.get("Retry-After"),
+      data: await response.json().catch(() => null) };
+    if (result.http === 429 || (result.http === 503 && result.retryAfter)) {
+      const now = Date.now();
+      const until = /^\d{1,8}$/.test(result.retryAfter ?? "") ? now + Number(result.retryAfter) * 1000 :
+        Date.parse(result.retryAfter);
+      await storage.transaction(async txn => txn.put("backoff",
+        Math.max(await txn.get("backoff") ?? 0, until > now ? until : now + 3600000)));
+    }
+    return result;
+  } catch { return { http: 0 }; }
+}
+
+function outcome(http) {
+  if (http === 0) return "Koneksi atau waktu tunggu gagal.";
+  const labels = { 208: "Spamhaus melaporkan duplikat", 401: "Autentikasi ditolak", 403: "Akses ditolak",
+    429: "Spamhaus membatasi permintaan" };
+  return "HTTP " + http + (labels[http] ? " · " + labels[http] : "") + ".";
+}
+
+const statusButton = { inline_keyboard: [[{ text: "Perbarui Status Spamhaus", callback_data: "spamhaus:status" }]] };
+
+export async function processSpamhaus(storage, { adminId, command, argument }, env) {
+  const draftKey = "draft:" + adminId;
+  const latestKey = "latest:" + adminId;
+  let prior;
+  try {
+    const stored = JSON.parse(env.SPAMHAUS_VERIFIED_TEST_RECEIPT ?? "null");
+    if (idPattern.test(stored?.id ?? "") && typeof stored.url === "string") prior = stored;
+  } catch { /* Optional verified receipt. */ }
+  if (command === "status") {
+    const receipt = await storage.get(latestKey) ?? prior;
+    if (!receipt) return { text: "Belum ada pengajuan Spamhaus." };
+    if (!receipt.id) return { text: "Penerimaan belum terkonfirmasi. " + outcome(receipt.http) + " Pengiriman ulang dikunci." };
+    if (!env.SPAMHAUS_API_KEY) return { text: "Key Spamhaus belum tersedia." };
+    if ((await storage.get("backoff") ?? 0) > Date.now()) return { text: "Jeda permintaan Spamhaus masih berlaku." };
+    const answer = await request(storage, env, "/submissions/list?items=100&page=1");
+    const row = Array.isArray(answer.data) && answer.data.find(item => item?.id === receipt.id);
+    if (answer.http !== 200 || !row || row.source?.object !== receipt.url) return {
+      text: "Status belum terverifikasi pada halaman terbaru Spamhaus. " + outcome(answer.http), markup: statusButton };
+    const listed = Array.isArray(row.listed) && row.listed.filter(value => typeof value === "string").slice(0, 20).join(", ");
+    return { text: "SPAMHAUS PRODUCTION · HTTP 200\nID: " + receipt.id + "\nURL tercantum: " + receipt.url +
+      "\nKategori: " + (row.threat_type === "phish" ? "Phishing" : "Belum diketahui") +
+      "\nListing: " + (listed || "Belum ada listing yang dilaporkan") +
+      "\nPemeriksaan terakhir: " + (row.last_check || "Belum dilaporkan"), markup: statusButton };
+  }
+  const reviewed = command === "confirm" ? await storage.get(draftKey) : null;
+  const digest = reviewed?.code ? await spamhausApprovalDigest(reviewed.url, reviewed.reason) : null;
+  const action = await storage.transaction(async txn => {
+    if (command === "cancel") {
+      await txn.delete(draftKey);
+      return { text: "Draf Spamhaus dibatalkan." };
+    }
+    if (command === "report") {
+      let url;
+      try {
+        if (argument.length > 1200 || /\s/.test(argument) || !/^https?:\/\//i.test(argument)) throw new Error();
+        url = productionUrl(new URL(argument));
+        if (url.length > 1200) throw new Error();
+      } catch { return { text: "Masukkan satu URL HTTP(S) publik untuk Spamhaus." }; }
+      await txn.put(draftKey, { url });
+      return { text: "Draf dibuat. Gunakan /spamhaus_reason dengan alasan phishing yang faktual." };
+    }
+    const draft = await txn.get(draftKey);
+    if (!draft) return { text: "Buat draf dengan /spamhaus_report." };
+    if (command === "reason") {
+      const reason = argument.trim();
+      if (!reason || reason.length > 3999) return { text: "Alasan harus berisi 1–3999 karakter." };
+      const code = crypto.randomUUID();
+      await txn.put(draftKey, { ...draft, reason, code });
+      return { messages: ["Draf Spamhaus · Phishing\nURL: " + draft.url, "Alasan:\n" + reason],
+        text: "Konfirmasi hanya setelah draf dan sumber bukti disetujui.",
+        markup: { inline_keyboard: [[{ text: "Konfirmasi Spamhaus", callback_data: "spamhaus:confirm:" + code },
+          { text: "Batalkan", callback_data: "spamhaus:cancel" }]] } };
+    }
+    if (command !== "confirm" || !digest || draft.code !== argument || reviewed.code !== draft.code) {
+      return { text: "Gunakan tombol konfirmasi pada draf terbaru." };
+    }
+    const attemptKey = "attempt:" + draft.url;
+    if (draft.url === prior?.url || await txn.get(attemptKey)) {
+      return { text: "URL ini sudah memiliki percobaan Spamhaus. Gunakan /spamhaus_status." };
+    }
+    const now = Date.now();
+    if (!env.SPAMHAUS_API_KEY || env.SPAMHAUS_PRODUCTION_ENABLED !== "true" ||
+        !externalApproval(env, digest, draft.url, now)) return { text: "Pengiriman Spamhaus masih terkunci." };
+    if ((await txn.get("backoff") ?? 0) > now) return { text: "Jeda permintaan Spamhaus masih berlaku." };
+    const receipt = { url: draft.url, http: 0, at: new Date(now).toISOString() };
+    await txn.put(attemptKey, receipt);
+    await txn.put(latestKey, receipt);
+    await txn.delete(draftKey);
+    return { receipt, attemptKey, payload: { threat_type: "phish", reason: draft.reason, source: { object: draft.url } } };
+  });
+  if (!action.payload) return action;
+  const response = await request(storage, env, "/submissions/add/url", action.payload);
+  const id = response.http === 200 && idPattern.test(response.data?.id ?? "") &&
+    response.data?.source?.object === action.receipt.url ? response.data.id : null;
+  const receipt = { ...action.receipt, http: response.http, id };
+  await storage.transaction(async txn => {
+    await txn.put(action.attemptKey, receipt);
+    const latest = await txn.get(latestKey);
+    if (latest?.url === receipt.url && latest.at === receipt.at) await txn.put(latestKey, receipt);
+  });
+  return id ? { text: "Spamhaus menerima pengajuan · HTTP 200\nID: " + id, markup: statusButton }
+    : { text: "Penerimaan baru belum terkonfirmasi. " + outcome(response.http) + " Pengiriman ulang dikunci." };
+}

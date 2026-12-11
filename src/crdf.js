@@ -119,6 +119,18 @@ function draftPreview(urls, code) {
       { text: "Batalkan", callback_data: "crdf:cancel" }]] } };
 }
 
+function externallyApproved(env, digest, urls, now) {
+  if (env.CRDF_OPERATIONAL_ENABLED !== "true") return digest === env.CRDF_APPROVED_SHA256;
+  try {
+    const approval = JSON.parse(env.CRDF_OPERATIONAL_APPROVAL ?? "null");
+    if (approval?.digest !== digest) return false;
+    const expiry = Date.parse(approval.expiresAt);
+    const evidence = new URL(approval.evidenceUrl);
+    return expiry > now && expiry <= now + 3600000 && evidence.protocol === "https:" &&
+      productionUrl(evidence) && urls.every(url => new URL(url).hostname !== evidence.hostname);
+  } catch { return false; }
+}
+
 export async function processCrdf(storage, { adminId, command, argument }, env) {
   const draftKey = "draft:" + adminId;
   let prior;
@@ -181,7 +193,9 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       return { text: "Percobaan untuk setidaknya satu URL ini sudah tercatat. Gunakan /crdf_status." };
     }
     if (env.CRDF_PRODUCTION_ENABLED !== "true" || !env.CRDF_API_KEY ||
-        !approvedDigest || approvedDigest !== env.CRDF_APPROVED_SHA256) return { text: "Pengiriman CRDF masih terkunci." };
+        !approvedDigest || !externallyApproved(env, approvedDigest, approvedUrls, Date.now())) {
+      return { text: "Pengiriman CRDF masih terkunci." };
+    }
     const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString() };
     await txn.put(id, attempt);
     for (const key of perUrl) await txn.put(key, id);
