@@ -220,4 +220,29 @@ for (const scenario of [400, 401, 403, 429, "timeout", "sample", "redirect", 503
   assert.match((await run("report", url)).text, /Satu percobaan/);
   assert.equal(requests.length, before + 1);
 }
-console.log("PASS: Production configuration lock, approved Gmail payload, single POST, separate group summary, status and buttons, URL mismatch and HTTP failures");
+{
+  mode = "success";
+  expectedEmail = email;
+  const store = makeStore();
+  const operational = { ...approved, NETCRAFT_OPERATIONAL_ENABLED: "true",
+    NETCRAFT_OPERATIONAL_APPROVAL: JSON.stringify({
+      digest: approved.NETCRAFT_PRODUCTION_APPROVED_SHA256,
+      evidenceUrl: "https://github.com/openphish/public_feed/blob/main/feed.txt",
+      expiresAt: new Date(Date.now() + 60000).toISOString()
+    }) };
+  const run = (command, argument = "", env = operational) =>
+    processProduction(store, { adminId: 11, command, argument }, env);
+  const code = await draft(run);
+  const before = requests.length;
+  assert.match((await run("confirm", code, { ...operational, NETCRAFT_OPERATIONAL_APPROVAL: "{}" })).text, /terkunci/);
+  await store.put("operational-attempt-times", Array(50).fill(Date.now()));
+  assert.match((await run("confirm", code)).text, /Batas Netcraft aktif/);
+  assert.equal(requests.length, before);
+  await store.delete("operational-attempt-times");
+  assert.match((await run("confirm", code)).text, /HTTP 200/);
+  const duplicate = await draft(run);
+  assert.match((await run("confirm", duplicate)).text, /sudah memiliki percobaan/);
+  assert.equal(requests.length, before + 1);
+  assert.match((await run("status", uuid, { ...operational, NETCRAFT_PRODUCTION_ENABLED: "false" })).text, /Terdeteksi berbahaya/);
+}
+console.log("PASS: Production lock, approved Gmail payload, exact operational approval, quotas, deduplication, receipts, and HTTP failures");

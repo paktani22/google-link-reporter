@@ -16,7 +16,8 @@ function serviceStatus(env) {
   const dispatch = (enabled, approval) => enabled === "true" && Boolean(approval) ? "memerlukan konfirmasi admin" : "terkunci";
   return "CRDF: " + crdf + ", pengiriman " + dispatch(env.CRDF_PRODUCTION_ENABLED, env.CRDF_APPROVED_SHA256) +
     ".\nNetcraft: " + sandbox + ", Production " +
-    dispatch(env.NETCRAFT_PRODUCTION_ENABLED, env.NETCRAFT_PRODUCTION_APPROVED_SHA256) +
+    dispatch(env.NETCRAFT_PRODUCTION_ENABLED, env.NETCRAFT_OPERATIONAL_ENABLED === "true" ?
+      env.NETCRAFT_OPERATIONAL_APPROVAL : env.NETCRAFT_PRODUCTION_APPROVED_SHA256) +
     ".\nSpamhaus: menunggu verifikasi Production.";
 }
 const serviceDetails = {

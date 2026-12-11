@@ -75,6 +75,8 @@ Flag `NETCRAFT_PRODUCTION_ENABLED` bernilai `false`. Persetujuan eksternal mengi
 
 Durable Object mengunci satu percobaan sebelum memanggil Netcraft. Penolakan, timeout, dan respons yang meragukan menahan percobaan berikutnya. Chat pribadi admin menampilkan UUID, tombol status API, dan tautan hasil browser `https://report.netcraft.com/submission/{uuid}`. Grup menerima ringkasan tanpa UUID atau email. Penerimaan HTTP dan UUID dilaporkan terpisah dari kecocokan URL, klasifikasi URL, dan tindakan Netcraft.
 
+Jalur operasional disiapkan dengan `NETCRAFT_OPERATIONAL_ENABLED=false`. Setelah admin meninjau sumber bukti independen dan memberi persetujuan eksplisit, konfigurasi `NETCRAFT_OPERATIONAL_APPROVAL` menerima JSON berisi `digest`, `evidenceUrl` HTTPS, dan `expiresAt` ISO UTC. Jendela persetujuan maksimal satu jam. Pemeriksaan format sumber tidak menggantikan penilaian bukti. Pengiriman tetap memerlukan flag Production, Gmail berizin, dan konfirmasi Telegram. Reservasi lintas admin dan Gmail berlaku per URL. Worker membatasi 50 percobaan dalam satu jam bergulir, mematuhi `Retry-After`, dan menyimpan hasil agar `/prod_status <UUID>` tetap bisa dibaca pemiliknya ketika pengiriman dikunci lagi. Draf multi-URL tetap hanya untuk peninjauan.
+
 Jalankan `node test/netcraft-production.mjs` dan `node test/netcraft.mjs`. Pengujian lokal memakai respons tiruan. Checkpoint rollback sebelum Tahap 3A adalah Git `stage-2-sandbox-config-verified` dan Cloudflare `227d0015-791e-44de-a802-881d36f95220`.
 ## CRDF Threat Center
 

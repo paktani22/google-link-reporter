@@ -100,6 +100,20 @@ export async function approvalDigest({ url, reason, email }) {
   return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
+function validOperationalApproval(env, digest, target, now) {
+  try {
+    const approval = JSON.parse(env.NETCRAFT_OPERATIONAL_APPROVAL ?? "null");
+    if (!approval || approval.digest !== digest) return false;
+    const expiry = Date.parse(approval.expiresAt);
+    const evidence = new URL(approval.evidenceUrl);
+    return expiry > now && expiry <= now + 3600000 &&
+      evidence.protocol === "https:" && productionUrl(evidence) &&
+      evidence.hostname !== new URL(target).hostname;
+  } catch {
+    return false;
+  }
+}
+
 async function requestNetcraft(path, body) {
   try {
     const response = await fetch(base + path, {
@@ -178,10 +192,16 @@ export async function processProduction(storage, { adminId, command, argument },
   const reviewedUrls = reviewed?.urls ?? (reviewed?.url ? [reviewed.url] : []);
   const digest = reviewedUrls.length === 1 && reviewed?.code && reviewed.email
     ? await approvalDigest({ url: reviewedUrls[0], reason: reviewed.reason, email: reviewed.email }) : null;
+  const operational = env.NETCRAFT_OPERATIONAL_ENABLED === "true";
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
-    const report = await txn.get("attempt");
-    if (command === "status") return { lookup: true, report: report?.owner === adminId ? report : null };
+    const legacy = await txn.get("attempt");
+    const report = operational ? null : legacy;
+    if (command === "status") {
+      const latest = argument ? await txn.get("receipt:" + argument) : await txn.get("latest:" + adminId);
+      const selected = latest ?? (!argument || legacy?.uuid === argument ? legacy : null);
+      return { lookup: true, report: selected?.owner === adminId ? selected : null };
+    }
     if (command === "gmail") {
       const [operation = "list", value = ""] = argument.trim().split(/\s+/, 2);
       const directory = await gmailDirectory(txn, env);
@@ -228,16 +248,35 @@ export async function processProduction(storage, { adminId, command, argument },
     const email = selectedEmail(directory, adminId);
     const authorized = [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
       .map(value => value?.trim().toLowerCase()).filter(Boolean);
+    const now = Date.now();
+    const externallyApproved = digest && (operational
+      ? validOperationalApproval(env, digest, urls[0], now)
+      : digest === env.NETCRAFT_PRODUCTION_APPROVED_SHA256);
     if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || email !== draft.email || !authorized.includes(email) ||
         draft.gmailRevision !== (directory.revision ?? 0) ||
-        reviewed?.code !== draft.code || !digest || digest !== env.NETCRAFT_PRODUCTION_APPROVED_SHA256) {
+        reviewed?.code !== draft.code || !externallyApproved) {
       return { text: "Pengiriman Production masih terkunci. Persetujuan untuk draf dan email tersebut diperlukan." };
     }
+    const attemptKey = operational ? "operational-url:" + urls[0] : "attempt";
+    if (operational) {
+      if (legacy?.url === urls[0] || await txn.get(attemptKey)) {
+        return { text: "URL ini sudah memiliki percobaan Production. Gunakan /prod_status." };
+      }
+      const windowStart = now - 3600000;
+      const attempts = (await txn.get("operational-attempt-times") ?? []).filter(at => at > windowStart);
+      const legacyInWindow = Date.parse(legacy?.at) > windowStart;
+      const backoff = await txn.get("operational-backoff") ?? 0;
+      if (backoff > now || attempts.length + Number(legacyInWindow) >= 50) {
+        return { text: "Batas Netcraft aktif. Draf tidak dikirim dan dapat ditinjau kembali setelah batas berakhir." };
+      }
+      await txn.put("operational-attempt-times", [...attempts, now]);
+    }
     // Reserve before the external call. A crash or uncertain response leaves the reservation closed.
-    const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date().toISOString() };
-    await txn.put("attempt", reserved);
+    const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date(now).toISOString() };
+    await txn.put(attemptKey, reserved);
+    if (operational) await txn.put("latest:" + adminId, reserved);
     await txn.delete(key);
-    return { submit: { url: urls[0], reason: draft.reason, email }, reserved };
+    return { submit: { url: urls[0], reason: draft.reason, email }, reserved, attemptKey };
   });
   if (action.lookup) return readReport(action.report);
   if (!action.submit) return action;
@@ -251,7 +290,21 @@ export async function processProduction(storage, { adminId, command, argument },
   const rejected = [400, 401, 403, 429].includes(result.status);
   const report = { ...action.reserved, state: received ? "received" : rejected ? "rejected" : "unknown",
     http: result.status, ...(result.retryAfter && { retryAfter: result.retryAfter }), ...(received && { uuid }) };
-  await storage.put("attempt", report);
+  await storage.transaction(async txn => {
+    await txn.put(action.attemptKey, report);
+    if (operational) {
+      const latestKey = "latest:" + adminId;
+      const latest = await txn.get(latestKey);
+      if (latest?.at === report.at && latest.url === report.url) await txn.put(latestKey, report);
+      if (received) await txn.put("receipt:" + uuid, report);
+      if (result.status === 429) {
+        const retryTime = /^\d{1,8}$/.test(result.retryAfter ?? "") ? Date.now() + Number(result.retryAfter) * 1000 :
+          Date.parse(result.retryAfter);
+        const until = Number.isFinite(retryTime) && retryTime > Date.now() ? retryTime : Date.now() + 3600000;
+        await txn.put("operational-backoff", Math.max(await txn.get("operational-backoff") ?? 0, until));
+      }
+    }
+  });
   if (!received) return readReport(report);
   return {
     text: "NETCRAFT PRODUCTION\nPenerimaan pengajuan dikonfirmasi (HTTP " + result.status + ").\nWaktu pengiriman UTC: " + report.at +
