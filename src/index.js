@@ -8,6 +8,7 @@ const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
   [{ text: "Spamhaus", callback_data: "menu:spamhaus" }, { text: "Buat laporan", callback_data: "menu:create" }],
   [{ text: "Cek status laporan", callback_data: "menu:status" }, { text: "Riwayat CRDF", callback_data: "crdf:history" }],
+  [{ text: "Riwayat Spamhaus", callback_data: "spamhaus:history" }],
   [{ text: "📧 Daftar Gmail", callback_data: "netcraft:gmail:list" }, { text: "Kuota CRDF", callback_data: "crdf:quota" }],
   [{ text: "Panduan penggunaan", callback_data: "menu:help" }]
 ] };

@@ -1,9 +1,9 @@
 import { productionUrl } from "./netcraft-production.js";
 
 const base = "https://submit.spamhaus.org/portal/api/v1";
-const commands = /^\/spamhaus_(report|reason|confirm|cancel|status)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const commands = /^\/spamhaus_(report|reason|confirm|cancel|status|history)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const idPattern = /^[a-z0-9-]{16,128}$/i;
-export const spamhausHelp = "Spamhaus admin: /spamhaus_report <satu URL>, /spamhaus_reason <alasan phishing>, /spamhaus_cancel, /spamhaus_status. Kategori yang didukung bot: phishing (phish).";
+export const spamhausHelp = "Spamhaus admin: /spamhaus_report <satu URL>, /spamhaus_reason <alasan phishing>, /spamhaus_cancel, /spamhaus_status, /spamhaus_history. Kategori yang didukung bot: phishing (phish).";
 
 export function spamhausCommand(text) {
   const match = commands.exec(text);
@@ -12,6 +12,7 @@ export function spamhausCommand(text) {
 
 export function spamhausCallback(data) {
   if (data === "spamhaus:status") return "/spamhaus_status";
+  if (data === "spamhaus:history") return "/spamhaus_history";
   if (data === "spamhaus:cancel") return "/spamhaus_cancel";
   const match = /^spamhaus:confirm:([0-9a-f-]{36})$/.exec(data);
   return match ? "/spamhaus_confirm " + match[1] : null;
@@ -71,6 +72,17 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
     const stored = JSON.parse(env.SPAMHAUS_VERIFIED_TEST_RECEIPT ?? "null");
     if (idPattern.test(stored?.id ?? "") && typeof stored.url === "string") prior = stored;
   } catch { /* Optional verified receipt. */ }
+  if (command === "history") {
+    if (!env.SPAMHAUS_API_KEY) return { text: "Key Spamhaus belum tersedia." };
+    if ((await storage.get("backoff") ?? 0) > Date.now()) return { text: "Jeda permintaan Spamhaus masih berlaku." };
+    const answer = await request(storage, env, "/submissions/list?items=10&page=1");
+    if (answer.http !== 200 || !Array.isArray(answer.data)) return { text: "Riwayat Spamhaus belum tersedia. " + outcome(answer.http) };
+    const lines = answer.data.filter(row => row?.submission_type === "url" &&
+      idPattern.test(row.id ?? "") && typeof row.source?.object === "string").slice(0, 10)
+      .map(row => row.id + " · " + row.source.object.slice(0, 250));
+    return { text: lines.length ? "Riwayat URL Spamhaus · 30 hari terakhir\n" + lines.join("\n") :
+      "Tidak ada laporan URL pada halaman terbaru Spamhaus." };
+  }
   if (command === "status") {
     const receipt = await storage.get(latestKey) ?? prior;
     if (!receipt) return { text: "Belum ada pengajuan Spamhaus." };
