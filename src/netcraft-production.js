@@ -1,6 +1,7 @@
 import { gmailDirectory, gmailMenu, manageGmail, selectedEmail } from "./netcraft-gmail.js";
 
-const base = "https://report.netcraft.com/api/v3";
+const reportOrigin = "https://report.netcraft.com";
+const base = reportOrigin + "/api/v3";
 const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|gmail)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const maxUrls = 1000;
@@ -112,7 +113,8 @@ async function requestNetcraft(path, body) {
       await response.body?.cancel();
       return { status: response.status };
     }
-    return { status: response.status, data: await response.json().catch(() => null) };
+    return { status: response.status, data: await response.json().catch(() => null),
+      retryAfter: response.headers.get("Retry-After") };
   } catch {
     return { status: 0 };
   }
@@ -134,7 +136,7 @@ function isReceipt(value) {
 
 function reportButtons(uuid) {
   return { inline_keyboard: [
-    ...(uuid ? [[{ text: "Cek Hasil di Netcraft", url: base + "/submission/" + uuid }]] : []),
+    ...(uuid ? [[{ text: "Cek Hasil di Netcraft", url: reportOrigin + "/submission/" + uuid }]] : []),
     [{ text: "Perbarui Status", callback_data: "netcraft:prod_status" }]
   ] };
 }
@@ -146,7 +148,8 @@ async function readReport(report) {
     const label = report.state === "rejected" ? "Permintaan ditolak. " + failure(report.http) :
       "Penerimaan belum terkonfirmasi. " + (report.http === undefined ? "" : failure(report.http));
     const http = report.http > 0 ? "\nHTTP pengiriman: " + report.http : "";
-    return { text: heading + "\n" + label + http + "\nPengiriman ulang dikunci." };
+    const wait = /^\d{1,8}$/.test(report.retryAfter ?? "") ? "\nRetry-After Netcraft: " + report.retryAfter + " detik." : "";
+    return { text: heading + "\n" + label + http + wait + "\nPengiriman ulang dikunci." };
   }
   const path = "/submission/" + report.uuid;
   const [submission, urls] = await Promise.all([
@@ -161,6 +164,7 @@ async function readReport(report) {
     "\nUUID: " + report.uuid +
     "\nStatus pengajuan: " + (state || "Belum terverifikasi") +
     (submission.status !== 200 ? "\nBaca pengajuan: " + failure(submission.status) : "") +
+    (urls.status !== 200 ? "\nBaca hasil URL: " + failure(urls.status) : "") +
     "\nURL tercantum: " + (match ? match.url : "Belum terverifikasi") +
     "\nPemeriksaan URL: " + (states[match?.url_state] ?? "Belum terverifikasi") +
     "\nTindakan Netcraft: " + (takedowns[match?.url_takedown_state] ?? "Belum terverifikasi"),
@@ -246,7 +250,7 @@ export async function processProduction(storage, { adminId, command, argument },
   const received = result.status === 200 && isReceipt(uuid);
   const rejected = [400, 401, 403, 429].includes(result.status);
   const report = { ...action.reserved, state: received ? "received" : rejected ? "rejected" : "unknown",
-    http: result.status, ...(received && { uuid }) };
+    http: result.status, ...(result.retryAfter && { retryAfter: result.retryAfter }), ...(received && { uuid }) };
   await storage.put("attempt", report);
   if (!received) return readReport(report);
   return {

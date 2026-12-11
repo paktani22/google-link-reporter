@@ -37,11 +37,13 @@ globalThis.fetch = async (target, init) => {
     if (mode === "timeout") throw new DOMException("mock timeout", "TimeoutError");
     if (mode === "redirect") return new Response(null, { status: 307, headers: { Location: "https://other.example.net/" } });
     if (mode === "sample") return Response.json({ uuid: "a".repeat(32) });
-    if (typeof mode === "number") return Response.json({}, { status: mode });
+    if (typeof mode === "number") return Response.json({}, { status: mode,
+      ...(mode === 429 && { headers: { "Retry-After": "120" } }) });
     return Response.json({ uuid });
   }
   if (endpoint.pathname.endsWith("/urls")) {
     assert.equal(endpoint.searchParams.get("url"), url);
+    if (mode === "url-status-denied") return Response.json({}, { status: 403 });
     return Response.json({ urls: [{ url: mode === "missing" ? "https://example.org/" : url, url_state: "malicious", url_takedown_state: "not started" }] });
   }
   assert.equal(endpoint.pathname, "/api/v3/submission/" + uuid);
@@ -171,7 +173,7 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
   const accepted = results.find(r => r.markup);
   assert.match(accepted.text, /UUID: NetcraftProductionFixture/);
   assert.doesNotMatch(accepted.group, /NetcraftProductionFixture|reporter@gmail.com/);
-  assert.equal(accepted.markup.inline_keyboard[0][0].url, "https://report.netcraft.com/api/v3/submission/" + uuid);
+  assert.equal(accepted.markup.inline_keyboard[0][0].url, "https://report.netcraft.com/submission/" + uuid);
   assert.equal(accepted.markup.inline_keyboard[1][0].callback_data, "netcraft:prod_status");
   assert.match((await run("status", "", 13)).text, /Belum ada/);
   const result = await run("status");
@@ -182,6 +184,8 @@ assert.equal(productionCallback("netcraft:prod_confirm:tampered"), null);
   const missing = await run("status");
   assert.match(missing.text, /URL tercantum: Belum terverifikasi/);
   assert.doesNotMatch(missing.text, /Terdeteksi berbahaya/);
+  mode = "url-status-denied";
+  assert.match((await run("status")).text, /Baca hasil URL: Netcraft menolak akses/);
 }
 for (const scenario of [400, 401, 403, 429, "timeout", "sample", "redirect", 503]) {
   mode = scenario;
@@ -192,6 +196,7 @@ for (const scenario of [400, 401, 403, 429, "timeout", "sample", "redirect", 503
   assert.doesNotMatch(result.text, /Penerimaan pengajuan dikonfirmasi/);
   assert.match(result.text, /Pengiriman ulang dikunci/);
   if (typeof scenario === "number") assert.match(result.text, new RegExp("HTTP pengiriman: " + scenario));
+  if (scenario === 429) assert.match(result.text, /Retry-After Netcraft: 120 detik/);
   await run("confirm", code);
   assert.equal(requests.length, count + 1);
 }
