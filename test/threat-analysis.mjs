@@ -17,7 +17,7 @@ function store() {
 }
 
 const state = store();
-const env = { URLSCAN_API_KEY: "fixture", BRAND_PROTECTION_ENABLED: "true",
+const env = { URLSCAN_API_KEY: "fixture", URLSCAN_ARCHIVE_USE_APPROVED: "true", BRAND_PROTECTION_ENABLED: "true",
   NETCRAFT_OPERATIONAL_ENABLED: "true", CRDF_OPERATIONAL_ENABLED: "true", TELEGRAM_DRAFT_APPROVAL_ENABLED: "true",
   NETCRAFT_PRODUCTION_REPORTER_EMAIL: "fixture@gmail.com" };
 const id = "12ad89be-ab12-40a2-bf8b-703a9d567980";
@@ -62,6 +62,8 @@ env.TELEGRAM_UPDATES = { idFromName: name => name, get: () => ({
 }) };
 
 assert.match((await run("scan", "", {})).text, /belum tersedia/);
+assert.match((await run("scan", "", { URLSCAN_API_KEY: "fixture" })).text, /izin penggunaan/);
+assert.match((await run("candidates", "", { URLSCAN_API_KEY: "fixture" })).text, /izin penggunaan/);
 const reputation = await run("check", url, { GOOGLE_SAFE_BROWSING_KEY: "fixture" });
 assert.match(reputation.text, /SOCIAL_ENGINEERING/);
 assert.match((await run("history")).text, /respons terverifikasi/);

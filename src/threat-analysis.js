@@ -132,9 +132,12 @@ async function search(storage, env, command, argument) {
   const state = await registry(storage);
   const exact = command === "check" ? canonical(argument) : null;
   if (command === "check" && !exact) return { text: "Gunakan /threat_check <URL HTTP(S) publik>." };
-  if (!env.URLSCAN_API_KEY) {
+  const archiveAllowed = env.URLSCAN_ARCHIVE_USE_APPROVED === "true";
+  const archiveState = !env.URLSCAN_API_KEY ? "key belum tersedia" :
+    !archiveAllowed ? "izin penggunaan dan penyimpanan arsip belum dikonfirmasi" : null;
+  if (archiveState) {
     if (!exact || !env.GOOGLE_SAFE_BROWSING_KEY) {
-      return { text: "URLScan belum tersedia. Tambahkan Secret URLSCAN_API_KEY yang diizinkan." };
+      return { text: "URLScan belum tersedia: " + archiveState + "." };
     }
     const findings = await reputation([exact], env, deadline);
     const owner = currentOwnership({ url: exact }, state, now);
@@ -142,10 +145,10 @@ async function search(storage, env, command, argument) {
       const history = await txn.get(historyKey) ?? [];
       await txn.put(historyKey, [{ at: now, count: 0,
         statuses: ["Cek URL · Google Safe Browsing: " + (findings.checked ? "respons terverifikasi" : findings.error),
-          "URLScan: key belum tersedia"] }, ...history].slice(0, 10));
+          "URLScan: " + archiveState] }, ...history].slice(0, 10));
     });
     return { text: mutedUrl(exact) + "\nGoogle Safe Browsing: " + (findings.matches.get(exact) ?? findings.error) +
-      "\nKepemilikan: " + owner.ownership + "\nArsip URLScan belum tersedia.", markup: analysisMenu };
+      "\nKepemilikan: " + owner.ownership + "\nArsip URLScan: " + archiveState + ".", markup: analysisMenu };
   }
   if (!exact && !state.names.length) return { text: "Daftar nama kosong. Gunakan /brand_add." };
   const runId = crypto.randomUUID();
@@ -254,6 +257,7 @@ export async function processAnalysis(storage, env, { adminId, command, argument
     const state = await registry(storage);
     return { text: "Nama aktif: " + state.names.join(", ") + "\nURLScan: " +
       (env.URLSCAN_API_KEY ? "key tersedia; akses terlihat pada pencarian." : "key belum tersedia.") +
+      "\nIzin penggunaan dan penyimpanan arsip: " + (env.URLSCAN_ARCHIVE_USE_APPROVED === "true" ? "dikonfirmasi." : "belum dikonfirmasi.") +
       "\nPencarian pasif memakai arsip publik tujuh hari terakhir. Lihat /brand_official.",
       markup: analysisMenu };
   }
@@ -270,6 +274,9 @@ export async function processAnalysis(storage, env, { adminId, command, argument
   }
   if (command === "drafts") {
     return { text: "Gunakan tombol masing-masing layanan untuk melihat draf aktif.", viewDrafts: true };
+  }
+  if (env.URLSCAN_ARCHIVE_USE_APPROVED !== "true") {
+    return { text: "Akses hasil arsip menunggu konfirmasi izin penggunaan dan penyimpanan URLScan.", markup: analysisMenu };
   }
   const state = await registry(storage);
   const now = Date.now();

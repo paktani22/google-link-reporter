@@ -400,7 +400,7 @@ async function handleMessage(message, env) {
   if (analysis) {
     if (!isNetcraftAdmin(env, adminId)) return reply("Analisis pasif tersedia untuk admin.");
     try {
-      if (env.URLSCAN_API_KEY && (["scan", "phish", "refresh"].includes(analysis.command) ||
+      if (env.URLSCAN_API_KEY && env.URLSCAN_ARCHIVE_USE_APPROVED === "true" && (["scan", "phish", "refresh"].includes(analysis.command) ||
           (analysis.command === "check" && analysis.argument))) {
         await reply("Memulai pemeriksaan arsip URLScan. Ringkasan akan menampilkan cakupan dan kendala.");
       }
