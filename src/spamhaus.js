@@ -1,7 +1,7 @@
-import { productionUrl } from "./netcraft-production.js";
+import { currentEvidence, evidenceSource, productionUrl } from "./netcraft-production.js";
 
 const base = "https://submit.spamhaus.org/portal/api/v1";
-const commands = /^\/spamhaus_(report|reason|confirm|cancel|status|history)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const commands = /^\/spamhaus_(report|reason|evidence|confirm|cancel|status|history)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const idPattern = /^[a-z0-9-]{16,128}$/i;
 export const spamhausHelp = "Spamhaus admin: /spamhaus_report <satu URL>, /spamhaus_reason <alasan phishing>, /spamhaus_cancel, /spamhaus_status, /spamhaus_history. Kategori yang didukung bot: phishing (phish).";
 
@@ -67,6 +67,7 @@ const statusButton = { inline_keyboard: [[{ text: "Perbarui Status Spamhaus", ca
 export async function processSpamhaus(storage, { adminId, command, argument }, env) {
   const draftKey = "draft:" + adminId;
   const latestKey = "latest:" + adminId;
+  const telegramApproval = env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true";
   let prior;
   try {
     const stored = JSON.parse(env.SPAMHAUS_VERIFIED_TEST_RECEIPT ?? "null");
@@ -122,9 +123,22 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
       const reason = argument.trim();
       if (!reason || reason.length > 3999) return { text: "Alasan harus berisi 1–3999 karakter." };
       const code = crypto.randomUUID();
-      await txn.put(draftKey, { ...draft, reason, code });
+      await txn.put(draftKey, { url: draft.url, reason, code });
       return { messages: ["Draf Spamhaus · Phishing\nURL: " + draft.url, "Alasan:\n" + reason],
-        text: "Konfirmasi hanya setelah draf dan sumber bukti disetujui.",
+        text: telegramApproval ? "Tambahkan sumber bukti independen dengan /spamhaus_evidence <URL HTTPS>." :
+          "Konfirmasi hanya setelah draf dan sumber bukti disetujui.",
+        markup: { inline_keyboard: [[...(!telegramApproval ? [{ text: "Konfirmasi Spamhaus", callback_data: "spamhaus:confirm:" + code }] : []),
+          { text: "Batalkan", callback_data: "spamhaus:cancel" }]] } };
+    }
+    if (command === "evidence" && telegramApproval) {
+      if (!draft.reason) return { text: "Isi alasan dengan /spamhaus_reason sebelum menambahkan bukti." };
+      const url = evidenceSource(argument, [draft.url]);
+      if (!url) return { text: "Bukti harus berupa URL HTTPS publik dari sumber yang terpisah dari target." };
+      const evidence = { url, at: Date.now() };
+      const code = crypto.randomUUID();
+      await txn.put(draftKey, { ...draft, evidence, code });
+      return { messages: ["Draf Spamhaus · Phishing\nURL: " + draft.url, "Alasan:\n" + draft.reason],
+        text: "Bukti: " + url + "\nKonfirmasi berarti Anda telah memeriksa bukti untuk URL ini dan menyetujui pengiriman. Bukti berlaku satu jam.",
         markup: { inline_keyboard: [[{ text: "Konfirmasi Spamhaus", callback_data: "spamhaus:confirm:" + code },
           { text: "Batalkan", callback_data: "spamhaus:cancel" }]] } };
     }
@@ -137,9 +151,11 @@ export async function processSpamhaus(storage, { adminId, command, argument }, e
     }
     const now = Date.now();
     if (!env.SPAMHAUS_API_KEY || env.SPAMHAUS_PRODUCTION_ENABLED !== "true" ||
-        !externalApproval(env, digest, draft.url, now)) return { text: "Pengiriman Spamhaus masih terkunci." };
+        !(telegramApproval ? currentEvidence(draft.evidence, [draft.url], now) :
+          externalApproval(env, digest, draft.url, now))) return { text: "Pengiriman Spamhaus masih terkunci." };
     if ((await txn.get("backoff") ?? 0) > now) return { text: "Jeda permintaan Spamhaus masih berlaku." };
-    const receipt = { url: draft.url, http: 0, at: new Date(now).toISOString() };
+    const receipt = { url: draft.url, http: 0, at: new Date(now).toISOString(),
+      ...(telegramApproval && { evidence: draft.evidence, owner: adminId }) };
     await txn.put(attemptKey, receipt);
     await txn.put(latestKey, receipt);
     await txn.delete(draftKey);

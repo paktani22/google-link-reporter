@@ -2,7 +2,7 @@ import { gmailDirectory, gmailMenu, manageGmail, selectedEmail } from "./netcraf
 
 const reportOrigin = "https://report.netcraft.com";
 const base = reportOrigin + "/api/v3";
-const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|gmail)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const productionCommands = /^\/prod_(report|reason|evidence|confirm|cancel|status|history|gmail)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const sampleUuid = "a".repeat(32);
 const maxUrls = 1000;
 class ExampleDomainError extends Error {}
@@ -30,6 +30,8 @@ export function productionReasonReply(message) {
 
 export function productionCallback(data) {
   if (data === "netcraft:prod_status") return "/prod_status";
+  if (data === "netcraft:prod_history") return "/prod_history";
+  if (data === "netcraft:prod_cancel") return "/prod_cancel";
   const gmail = /^netcraft:gmail:(list|pick|add|delete|default|back)(?::(\d{1,10}))?$/.exec(data);
   if (gmail) return "/prod_gmail " + gmail[1] + (gmail[2] ? " " + gmail[2] : "");
   const match = /^netcraft:prod_confirm:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(data);
@@ -58,7 +60,7 @@ function parseUrls(argument) {
   return [...urls];
 }
 
-function preview(urls, reason, code, email) {
+function preview(urls, reason, code, email, evidence, telegramApproval) {
   const messages = [];
   let page = "Draf Netcraft PRODUCTION · " + urls.length + " URL unik";
   for (const [index, url] of urls.entries()) {
@@ -70,12 +72,15 @@ function preview(urls, reason, code, email) {
     page += row;
   }
   messages.push(page);
+  const ready = urls.length === 1 && (!telegramApproval || evidence);
   return { messages, text: "Alasan untuk daftar URL:\n" + reason + "\n\nGmail pelapor: " + email + (urls.length === 1
-    ? "\n\nSetelah persetujuan eksternal, gunakan tombol atau /prod_confirm " + code
+    ? telegramApproval ? (evidence ? "\n\nBukti: " + evidence.url + "\nKonfirmasi berarti Anda telah memeriksa bukti untuk URL ini dan menyetujui pengiriman. Bukti berlaku satu jam."
+      : "\n\nTambahkan sumber bukti independen dengan /prod_evidence <URL HTTPS>.") : "\n\nSetelah persetujuan eksternal, gunakan tombol atau /prod_confirm " + code
     : "\n\nPengiriman lebih dari satu URL masih terkunci."),
-    markup: { inline_keyboard: [...(urls.length === 1 ? [[{
+    markup: { inline_keyboard: [...(ready ? [[{
       text: "Konfirmasi Production", callback_data: "netcraft:prod_confirm:" + code
-    }]] : []), [{ text: "🔄 Ganti Gmail", callback_data: "netcraft:gmail:pick" }]] } };
+    }]] : []), [{ text: "🔄 Ganti Gmail", callback_data: "netcraft:gmail:pick" },
+      { text: "Batalkan", callback_data: "netcraft:prod_cancel" }]] } };
 }
 
 export function productionUrl(url) {
@@ -92,6 +97,23 @@ export function productionUrl(url) {
   url.hostname = hostname;
   url.hash = "";
   return url.href;
+}
+
+export function evidenceSource(value, targets) {
+  try {
+    if (value.length > 1000 || /\s/.test(value)) return null;
+    const source = new URL(productionUrl(new URL(value)));
+    if (source.protocol !== "https:") return null;
+    const related = targets.some(target => {
+      const host = new URL(target).hostname;
+      return host === source.hostname || host.endsWith("." + source.hostname) || source.hostname.endsWith("." + host);
+    });
+    return related ? null : source.href;
+  } catch { return null; }
+}
+
+export function currentEvidence(evidence, targets, now) {
+  return evidence && evidence.at <= now && now - evidence.at < 3600000 && evidenceSource(evidence.url, targets) !== null;
 }
 
 export async function approvalDigest({ url, reason, email }) {
@@ -112,6 +134,11 @@ function validOperationalApproval(env, digest, target, now) {
   } catch {
     return false;
   }
+}
+
+function authorizedGmail(env, email) {
+  return [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
+    .some(value => email && value?.trim().toLowerCase() === email);
 }
 
 async function requestNetcraft(path, body) {
@@ -193,6 +220,7 @@ export async function processProduction(storage, { adminId, command, argument },
   const digest = reviewedUrls.length === 1 && reviewed?.code && reviewed.email
     ? await approvalDigest({ url: reviewedUrls[0], reason: reviewed.reason, email: reviewed.email }) : null;
   const operational = env.NETCRAFT_OPERATIONAL_ENABLED === "true";
+  const telegramApproval = operational && env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true";
   const action = await storage.transaction(async txn => {
     const draft = await txn.get(key);
     const legacy = await txn.get("attempt");
@@ -202,6 +230,15 @@ export async function processProduction(storage, { adminId, command, argument },
       const selected = latest ?? (!argument || legacy?.uuid === argument ? legacy : null);
       return { lookup: true, report: selected?.owner === adminId ? selected : null };
     }
+    if (command === "history") {
+      const history = await txn.get("history:" + adminId) ?? [];
+      const latest = await txn.get("latest:" + adminId);
+      const receipts = [latest, ...history, legacy].filter((item, index, all) =>
+        item?.owner === adminId && all.findIndex(row => row?.url === item.url && row?.at === item.at) === index);
+      return { text: "Riwayat Netcraft Production\n" + (receipts.slice(0, 10).map(item =>
+        (item.uuid ?? "Tanpa UUID") + " · " + (item.http ? "HTTP " + item.http : "Penerimaan belum terkonfirmasi") +
+        " · " + item.url.slice(0, 240)).join("\n") || "Belum ada pengajuan.") };
+    }
     if (command === "gmail") {
       const [operation = "list", value = ""] = argument.trim().split(/\s+/, 2);
       const directory = await gmailDirectory(txn, env);
@@ -210,7 +247,10 @@ export async function processProduction(storage, { adminId, command, argument },
       const email = selectedEmail(directory, adminId);
       const code = crypto.randomUUID();
       await txn.put(key, { ...draft, email, code, gmailRevision: directory.revision ?? 0 });
-      return preview(draft.urls ?? [draft.url], draft.reason, code, email);
+      if (telegramApproval && !authorizedGmail(env, email)) {
+        return { text: "Gmail ini terdaftar tetapi belum diizinkan untuk mengirim laporan Netcraft. Pilih Gmail lain.", markup: gmailMenu };
+      }
+      return preview(draft.urls ?? [draft.url], draft.reason, code, email, draft.evidence, telegramApproval);
     }
     if (report) return { text: "Satu percobaan Production sudah dicatat. Gunakan /prod_status." };
     if (command === "cancel") {
@@ -227,17 +267,25 @@ export async function processProduction(storage, { adminId, command, argument },
         markup: { force_reply: true, input_field_placeholder: "Alasan faktual" } };
     }
     if (!draft) return { text: "Buat draf dengan /prod_report." };
-    if (command === "evidence") {
-      return { text: "Formulir diperbarui. Gunakan /prod_reason <alasan faktual>." };
-    }
     if (![1, 2].includes(draft.form)) return { text: "Buat ulang draf dengan /prod_report untuk memakai formulir terbaru." };
     const urls = draft.urls ?? [draft.url];
+    if (command === "evidence") {
+      if (!telegramApproval) return { text: "Formulir diperbarui. Gunakan /prod_reason <alasan faktual>." };
+      if (!draft.reason || !draft.email) return { text: "Isi alasan dan pilih Gmail sebelum menambahkan bukti." };
+      if (!authorizedGmail(env, draft.email)) return { text: "Pilih Gmail berizin sebelum menambahkan bukti.", markup: gmailMenu };
+      const url = evidenceSource(argument, urls);
+      if (!url) return { text: "Bukti harus berupa URL HTTPS publik dari sumber yang terpisah dari target." };
+      const evidence = { url, at: Date.now() };
+      const code = crypto.randomUUID();
+      await txn.put(key, { ...draft, evidence, code });
+      return preview(urls, draft.reason, code, draft.email, evidence, telegramApproval);
+    }
     if (command === "reason") {
       const reason = argument.replace(/^(?:\/prod_reason(?:@GoogleLinkReporter2026_bot)?(?:\s+|$))+/i, "").trim();
       if (!reason || reason.length > 1200) {
         return { text: "Tulis alasan faktual sepanjang 1–1200 karakter." };
       }
-      await txn.put(key, { ...draft, reason, code: null, email: null });
+      await txn.put(key, { ...draft, reason, code: null, email: null, evidence: null });
       const directory = await gmailDirectory(txn, env);
       return manageGmail(txn, directory, adminId, "pick", "");
     }
@@ -246,15 +294,13 @@ export async function processProduction(storage, { adminId, command, argument },
     if (!draft.code || draft.code !== argument) return { text: "Gunakan kode konfirmasi dari ringkasan draf terbaru." };
     const directory = await gmailDirectory(txn, env);
     const email = selectedEmail(directory, adminId);
-    const authorized = [env.NETCRAFT_PRODUCTION_REPORTER_EMAIL, ...(env.NETCRAFT_PRODUCTION_GMAIL_AUTHORIZED ?? "").split(",")]
-      .map(value => value?.trim().toLowerCase()).filter(Boolean);
     const now = Date.now();
-    const externallyApproved = digest && (operational
+    const approved = telegramApproval ? currentEvidence(draft.evidence, urls, now) : digest && (operational
       ? validOperationalApproval(env, digest, urls[0], now)
       : digest === env.NETCRAFT_PRODUCTION_APPROVED_SHA256);
-    if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || email !== draft.email || !authorized.includes(email) ||
+    if (env.NETCRAFT_PRODUCTION_ENABLED !== "true" || !email || email !== draft.email || !authorizedGmail(env, email) ||
         draft.gmailRevision !== (directory.revision ?? 0) ||
-        reviewed?.code !== draft.code || !externallyApproved) {
+        reviewed?.code !== draft.code || !approved) {
       return { text: "Pengiriman Production masih terkunci. Persetujuan untuk draf dan email tersebut diperlukan." };
     }
     const attemptKey = operational ? "operational-url:" + urls[0] : "attempt";
@@ -272,7 +318,8 @@ export async function processProduction(storage, { adminId, command, argument },
       await txn.put("operational-attempt-times", [...attempts, now]);
     }
     // Reserve before the external call. A crash or uncertain response leaves the reservation closed.
-    const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date(now).toISOString() };
+    const reserved = { owner: adminId, url: urls[0], state: "sending", at: new Date(now).toISOString(),
+      ...(telegramApproval && { evidence: draft.evidence }) };
     await txn.put(attemptKey, reserved);
     if (operational) await txn.put("latest:" + adminId, reserved);
     await txn.delete(key);
@@ -297,6 +344,8 @@ export async function processProduction(storage, { adminId, command, argument },
       const latest = await txn.get(latestKey);
       if (latest?.at === report.at && latest.url === report.url) await txn.put(latestKey, report);
       if (received) await txn.put("receipt:" + uuid, report);
+      const history = await txn.get("history:" + adminId) ?? [];
+      await txn.put("history:" + adminId, [report, ...history].slice(0, 10));
       if (result.status === 429) {
         const retryTime = /^\d{1,8}$/.test(result.retryAfter ?? "") ? Date.now() + Number(result.retryAfter) * 1000 :
           Date.parse(result.retryAfter);

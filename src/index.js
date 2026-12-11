@@ -1,6 +1,5 @@
 import { isNetcraftAdmin, netcraftCommand, netcraftHelp, processNetcraft } from "./netcraft.js";
 import { productionCallback, productionCommand, productionHelp, productionReasonReply, processProduction } from "./netcraft-production.js";
-import { gmailMenu } from "./netcraft-gmail.js";
 import { crdfCallback, crdfCommand, crdfHelp, processCrdf } from "./crdf.js";
 import { spamhausCallback, spamhausCommand, spamhausHelp, processSpamhaus } from "./spamhaus.js";
 
@@ -8,14 +7,15 @@ const serviceMenu = { inline_keyboard: [
   [{ text: "CRDF Threat Center", callback_data: "menu:crdf" }, { text: "Netcraft", callback_data: "menu:netcraft" }],
   [{ text: "Spamhaus", callback_data: "menu:spamhaus" }, { text: "Buat laporan", callback_data: "menu:create" }],
   [{ text: "Cek status laporan", callback_data: "menu:status" }, { text: "Riwayat CRDF", callback_data: "crdf:history" }],
-  [{ text: "Riwayat Spamhaus", callback_data: "spamhaus:history" }],
+  [{ text: "Riwayat Spamhaus", callback_data: "spamhaus:history" }, { text: "Riwayat Netcraft", callback_data: "netcraft:prod_history" }],
   [{ text: "📧 Daftar Gmail", callback_data: "netcraft:gmail:list" }, { text: "Kuota CRDF", callback_data: "crdf:quota" }],
   [{ text: "Panduan penggunaan", callback_data: "menu:help" }]
 ] };
 function serviceStatus(env) {
   const crdf = env.CRDF_API_KEY ? "akses Production terverifikasi" : "key belum tersedia";
   const sandbox = env.NETCRAFT_SANDBOX_ENABLED === "true" ? "Sandbox aktif" : "Sandbox terkunci";
-  const dispatch = (enabled, approval) => enabled === "true" && Boolean(approval) ? "memerlukan konfirmasi admin" : "terkunci";
+  const dispatch = (enabled, approval) => enabled === "true" && (Boolean(approval) ||
+    env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true") ? "memerlukan bukti dan konfirmasi admin" : "terkunci";
   const spamhaus = env.SPAMHAUS_VERIFIED_TEST_RECEIPT ? "akses Production terverifikasi, pengiriman " +
     dispatch(env.SPAMHAUS_PRODUCTION_ENABLED, env.SPAMHAUS_APPROVAL) : "menunggu verifikasi Production";
   const crdfApproval = env.CRDF_OPERATIONAL_ENABLED === "true" ? env.CRDF_OPERATIONAL_APPROVAL : env.CRDF_APPROVED_SHA256;
@@ -26,12 +26,15 @@ function serviceStatus(env) {
     ".\nSpamhaus: " + spamhaus + ".";
 }
 const serviceDetails = {
-  crdf: crdfHelp,
-  netcraft: "Netcraft Sandbox: /report dan /status. Production terkunci. " + productionHelp,
-  spamhaus: spamhausHelp,
+  crdf: crdfHelp + "\nAlur: buat draf → /crdf_evidence <URL HTTPS> → tinjau → konfirmasi.",
+  netcraft: "Netcraft Sandbox: /report dan /status.\n" + productionHelp +
+    "\nAlur: buat draf → balas dengan alasan faktual → pilih Gmail → /prod_evidence <URL HTTPS> → tinjau → konfirmasi. Riwayat: /prod_history.",
+  spamhaus: spamhausHelp + "\nAlur: buat draf → isi alasan → /spamhaus_evidence <URL HTTPS> → tinjau → konfirmasi.",
   create: "Pilih /crdf_report, /prod_report, atau /spamhaus_report. Spamhaus menerima satu URL per pengajuan.",
   status: "Pilih /crdf_status, /prod_status, /spamhaus_status, atau /status untuk Sandbox Netcraft.",
-  help: "Konfirmasikan laporan hanya setelah persetujuan admin. CRDF menerima URL. Netcraft Production menerima URL dan alasan serta memakai Gmail yang dipilih."
+  help: "Periksa bukti yang mencakup setiap URL sebelum konfirmasi. CRDF menerima URL tanpa Gmail. " +
+    "Netcraft memakai Gmail yang diizinkan. Spamhaus menerima satu URL phishing dan alasan tanpa Gmail. " +
+    "Jika penerimaan belum pasti, buka status dan jangan mengirim ulang."
 };
 
 const JUDI_STRONG = [
@@ -495,7 +498,7 @@ async function handleMessage(message, env) {
   if (/^\/help(?:@GoogleLinkReporter2026_bot)?(?:\s|$)/i.test(text)) {
     await telegram(env, message.chat.id, "Kirim URL website untuk diperiksa. Contoh: https://example.com\nHasil pemeriksaan dikirim ke grup yang terdaftar." +
       (sandboxAdmin ? "\n\n" + netcraftHelp : "") +
-      (isNetcraftAdmin(env, adminId) ? "\n\n" + productionHelp + "\n\n" + crdfHelp : ""), isNetcraftAdmin(env, adminId) ? gmailMenu : undefined);
+      (isNetcraftAdmin(env, adminId) ? "\n\nGunakan /menu untuk panduan dan layanan pelaporan." : ""), isNetcraftAdmin(env, adminId) ? serviceMenu : undefined);
     return;
   }
   if (text.startsWith("/")) {

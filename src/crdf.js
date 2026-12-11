@@ -1,7 +1,7 @@
-import { productionUrl } from "./netcraft-production.js";
+import { currentEvidence, evidenceSource, productionUrl } from "./netcraft-production.js";
 
 const base = "https://threatcenter.crdf.fr/api/v2/submissions";
-const commands = /^\/crdf_(report|add|confirm|cancel|status|history|quota)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
+const commands = /^\/crdf_(report|add|evidence|confirm|cancel|status|history|quota)(?:@GoogleLinkReporter2026_bot)?(?:\s+([\s\S]*))?$/i;
 const referencePattern = /^[A-Za-z0-9]{1,80}$/;
 const codePattern = /^[0-9a-f-]{36}$/;
 export const crdfHelp = "CRDF admin: /crdf_report <URL per baris>, /crdf_add <URL per baris>, /crdf_cancel, /crdf_status, /crdf_history, /crdf_quota. Maksimum 250 URL unik. CRDF menerima URL tanpa alasan, kategori, atau email.";
@@ -42,10 +42,11 @@ async function request(storage, env, path, post) {
       redirect: "manual", signal: AbortSignal.timeout(10000)
     });
     const retryAfter = response.headers.get("Retry-After");
-    if ([429, 503].includes(response.status) && retryAfter) {
+    if (response.status === 429 || (response.status === 503 && retryAfter)) {
       const seconds = /^\d{1,8}$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000;
-      if (seconds > 0) await storage.transaction(async txn => {
-        await txn.put("provider-backoff", Math.max(await txn.get("provider-backoff") ?? 0, Date.now() + seconds * 1000));
+      const until = Date.now() + (seconds > 0 ? seconds : 3600) * 1000;
+      await storage.transaction(async txn => {
+        await txn.put("provider-backoff", Math.max(await txn.get("provider-backoff") ?? 0, until));
       });
     }
     return { http: response.status, data: await response.json().catch(() => null), retryAfter };
@@ -102,7 +103,7 @@ export async function crdfApprovalDigest(url) {
   return [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, "0")).join("");
 }
 
-function draftPreview(urls, code) {
+function draftPreview(urls, code, telegramApproval, evidence) {
   const messages = [];
   let page = "Draf CRDF Production · " + urls.length + " URL unik";
   for (const [index, url] of urls.entries()) {
@@ -114,8 +115,11 @@ function draftPreview(urls, code) {
     page += row;
   }
   messages.push(page);
-  return { messages, text: "Konfirmasi hanya setelah persetujuan atas daftar URL ini.",
-    markup: { inline_keyboard: [[{ text: "Konfirmasi CRDF", callback_data: "crdf:confirm:" + code },
+  return { messages, text: telegramApproval ? (evidence ? "Bukti: " + evidence.url +
+    "\nKonfirmasi berarti Anda telah memeriksa bukti untuk seluruh daftar dan menyetujui pengiriman. Bukti berlaku satu jam."
+    : "Tambahkan sumber bukti untuk seluruh daftar dengan /crdf_evidence <URL HTTPS>.") :
+    "Konfirmasi hanya setelah persetujuan atas daftar URL ini.",
+    markup: { inline_keyboard: [[...(!telegramApproval || evidence ? [{ text: "Konfirmasi CRDF", callback_data: "crdf:confirm:" + code }] : []),
       { text: "Batalkan", callback_data: "crdf:cancel" }]] } };
 }
 
@@ -133,12 +137,19 @@ function externallyApproved(env, digest, urls, now) {
 
 export async function processCrdf(storage, { adminId, command, argument }, env) {
   const draftKey = "draft:" + adminId;
+  const telegramApproval = env.CRDF_OPERATIONAL_ENABLED === "true" && env.TELEGRAM_DRAFT_APPROVAL_ENABLED === "true";
   let prior;
   try {
     const configured = JSON.parse(env.CRDF_VERIFIED_TEST_RECEIPT ?? "null");
     if (referencePattern.test(configured?.ref ?? "") && typeof configured.url === "string") prior = configured;
   } catch { /* Ignore invalid optional receipt configuration. */ }
-  if (command === "status") return readStatus(storage, env, await storage.get("latest:" + adminId) ?? prior);
+  if (command === "status") {
+    const latest = await storage.get("latest:" + adminId);
+    if (!argument) return readStatus(storage, env, latest ?? prior);
+    const history = await storage.get("history:" + adminId) ?? [];
+    const selected = [latest, ...history, prior].find(receipt => receipt?.ref === argument);
+    return selected ? readStatus(storage, env, selected) : { text: "Referensi tidak ditemukan di riwayat CRDF." };
+  }
   if (command === "history") {
     const history = await storage.get("history:" + adminId) ?? [];
     const lines = [...history, ...(prior ? [{ ...prior, http: 202 }] : [])].map(receipt =>
@@ -182,9 +193,18 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       if (!argument.trim() || !urls.size) return { text: "Masukkan minimal satu URL HTTP(S) publik." };
       const code = crypto.randomUUID();
       await txn.put(draftKey, { urls: [...urls], code });
-      return draftPreview([...urls], code);
+      return draftPreview([...urls], code, telegramApproval);
     }
     const draft = await txn.get(draftKey);
+    if (command === "evidence" && telegramApproval && draft) {
+      const urls = draft.urls ?? [draft.url];
+      const url = evidenceSource(argument, urls);
+      if (!url) return { text: "Bukti harus berupa URL HTTPS publik dari sumber yang terpisah dari target." };
+      const evidence = { url, at: Date.now() };
+      const code = crypto.randomUUID();
+      await txn.put(draftKey, { ...draft, evidence, code });
+      return draftPreview(urls, code, telegramApproval, evidence);
+    }
     if (command !== "confirm" || !draft || argument !== draft.code || approvedDraft?.code !== draft.code) {
       return { text: "Gunakan tombol konfirmasi draf CRDF terbaru." };
     }
@@ -193,10 +213,12 @@ export async function processCrdf(storage, { adminId, command, argument }, env) 
       return { text: "Percobaan untuk setidaknya satu URL ini sudah tercatat. Gunakan /crdf_status." };
     }
     if (env.CRDF_PRODUCTION_ENABLED !== "true" || !env.CRDF_API_KEY ||
-        !approvedDigest || !externallyApproved(env, approvedDigest, approvedUrls, Date.now())) {
+        !approvedDigest || !(telegramApproval ? currentEvidence(draft.evidence, approvedUrls, Date.now()) :
+          externallyApproved(env, approvedDigest, approvedUrls, Date.now()))) {
       return { text: "Pengiriman CRDF masih terkunci." };
     }
-    const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString() };
+    const attempt = { urls: approvedUrls, http: 0, startedAt: new Date().toISOString(),
+      ...(telegramApproval && { evidence: draft.evidence, owner: adminId }) };
     await txn.put(id, attempt);
     for (const key of perUrl) await txn.put(key, id);
     await txn.put("latest:" + adminId, attempt);
